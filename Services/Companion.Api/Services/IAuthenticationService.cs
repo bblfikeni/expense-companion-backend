@@ -16,6 +16,8 @@ public interface IAuthenticationService
     Task<ResendResult> ResendVerificationAsync(string email, CancellationToken cancellationToken = default);
     Task<LoginResult> LoginAsync(string email, string password, CancellationToken cancellationToken = default);
     Task<LoginResult> GoogleLoginAsync(string idToken, bool popiaConsent, CancellationToken cancellationToken = default);
+    Task<LoginResult> MicrosoftLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default);
+    Task<LoginResult> LinkedInLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default);
     Task<LoginResult> VerificationRequiredAsync(Guid profilePublicId, CancellationToken cancellationToken = default);
     Task<ForgotResult> ForgotPasswordAsync(string email, CancellationToken cancellationToken = default);
     Task<RefreshTokenResult> GenerateRefreshTokenAsync(Guid profilePublicId, CancellationToken cancellationToken = default);

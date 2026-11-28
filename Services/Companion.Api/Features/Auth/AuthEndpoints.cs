@@ -124,6 +124,52 @@ internal static class AuthEndpoints
             })
             .WithName("GoogleLogin");
 
+        group.MapPost("/microsoft",
+            async (MicrosoftLoginRequest request, IAuthenticationService auth, CancellationToken ct) =>
+            {
+                var result = await auth.MicrosoftLoginAsync(request.Token, request.PopiaConsent, ct);
+                return result switch
+                {
+                    { Success: true } => Results.Ok(new
+                    {
+                        result.AccessToken,
+                        result.ExpiresInSeconds,
+                        result.TokenType,
+                        result.IsNewUser,
+                    }),
+                    { RequiresConsent: true } => Results.Problem(
+                        statusCode: 400,
+                        title: "Consent required",
+                        detail: "POPIA consent must be given to create an account.",
+                        extensions: new Dictionary<string, object?> { ["consent"] = false }),
+                    _ => Results.Problem(statusCode: 401, title: "Microsoft authentication failed")
+                };
+            })
+            .WithName("MicrosoftLogin");
+
+        group.MapPost("/linkedin",
+            async (LinkedInLoginRequest request, IAuthenticationService auth, CancellationToken ct) =>
+            {
+                var result = await auth.LinkedInLoginAsync(request.Token, request.PopiaConsent, ct);
+                return result switch
+                {
+                    { Success: true } => Results.Ok(new
+                    {
+                        result.AccessToken,
+                        result.ExpiresInSeconds,
+                        result.TokenType,
+                        result.IsNewUser,
+                    }),
+                    { RequiresConsent: true } => Results.Problem(
+                        statusCode: 400,
+                        title: "Consent required",
+                        detail: "POPIA consent must be given to create an account.",
+                        extensions: new Dictionary<string, object?> { ["consent"] = false }),
+                    _ => Results.Problem(statusCode: 401, title: "LinkedIn authentication failed")
+                };
+            })
+            .WithName("LinkedInLogin");
+
         group.MapPost("/forgot-password",
             async (ForgotPasswordRequest request, IAuthenticationService auth, CancellationToken ct) =>
             {
