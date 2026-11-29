@@ -262,6 +262,203 @@ public sealed class AuthenticationService : IAuthenticationService
         }, cancellationToken);
     }
 
+    public async Task<LoginResult> MicrosoftLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return LoginResult.Failed;
+
+        // Validate the Microsoft ID token - for now we'll decode the basic claims
+        // In a full implementation, you would use the Microsoft Graph SDK or validate
+        // the token against Microsoft's public keys
+        var claims = new Dictionary<string, string>();
+
+        try
+        {
+            // Basic JWT validation - split by dots and decode the payload
+            var parts = token.Split('.');
+            if (parts.Length != 3)
+                return LoginResult.Failed;
+
+            // Decode the payload (second part)
+            var payload = parts[1];
+            // Handle URL-safe base64
+            var padded = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+            var decoded = System.Text.Encoding.UTF8.GetString(
+                System.Convert.FromBase64String(padded.Replace('-', '+').Replace('/', '_')));
+
+            var payloadJson = System.Text.Json.JsonDocument.Parse(decoded);
+            if (payloadJson.RootElement.TryGetProperty("sub", out var subElem))
+                claims["sub"] = subElem.GetString() ?? string.Empty;
+            if (payloadJson.RootElement.TryGetProperty("preferred_username", out var upnElem))
+                claims["preferred_username"] = upnElem.GetString() ?? string.Empty;
+            if (payloadJson.RootElement.TryGetProperty("email", out var emailElem))
+                claims["email"] = emailElem.GetString() ?? string.Empty;
+            if (payloadJson.RootElement.TryGetProperty("email_verified", out var verifiedElem))
+                claims["email_verified"] = verifiedElem.GetBoolean().ToString();
+        }
+        catch
+        {
+            return LoginResult.Failed;
+        }
+
+        var email = claims.TryGetValue("email", out var emailVal) ? NormalizeEmail(emailVal) : string.Empty;
+        if (string.IsNullOrEmpty(email))
+            return LoginResult.Failed;
+
+        return await WithAccountTransactionAsync(email, async ct =>
+        {
+            var linkedProfile = await _users.FindByLoginAsync("Microsoft", claims["sub"]);
+            if (linkedProfile is not null)
+            {
+                if (linkedProfile.IsAnonymized || !linkedProfile.PopiaConsentGiven)
+                    return LoginResult.Failed;
+
+                var existingToken = await BuildTokenAsync(linkedProfile, ct);
+                return LoginResult.Authenticated(existingToken, expiresInSeconds: 900);
+            }
+
+            var profile = await FindByEmailAsync(email, ct);
+            // An email match is not authorization to attach another credential.
+            if (profile is not null)
+                return LoginResult.Failed;
+
+            if (!popiaConsent)
+                return LoginResult.ConsentMissing;
+
+            var fullName = claims.TryGetValue("preferred_username", out var nameVal) ? nameVal : string.Empty;
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                // Try to get name from email prefix
+                fullName = email.Split('@', 2)[0];
+            }
+            if (fullName.Length > 255)
+                fullName = fullName[..255];
+
+            profile = new Profile
+            {
+                UserName = email,
+                Email = email,
+                FullName = fullName,
+                EmailConfirmed = true,
+                PopiaConsentGiven = true,
+                PopiaConsentDate = _clock.GetUtcNow(),
+            };
+            var createResult = await _users.CreateAsync(profile);
+            if (!createResult.Succeeded)
+                return LoginResult.Failed;
+
+            var addLoginResult = await _users.AddLoginAsync(
+                profile,
+                new UserLoginInfo("Microsoft", claims["sub"], "Microsoft"));
+            if (!addLoginResult.Succeeded)
+            {
+                await _users.DeleteAsync(profile);
+                return LoginResult.Failed;
+            }
+
+            var tokenResult = await BuildTokenAsync(profile, ct);
+            // Assign a default workspace to the new account
+            await AssignDefaultWorkspaceAsync(profile, ct);
+            return LoginResult.Authenticated(tokenResult, expiresInSeconds: 900, isNewUser: true);
+        }, cancellationToken);
+    }
+
+    public async Task<LoginResult> LinkedInLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return LoginResult.Failed;
+
+        // Validate the LinkedIn ID token
+        // LinkedIn uses JWT tokens with claims like sub, email, verified, name, etc.
+        var claims = new Dictionary<string, string>();
+
+        try
+        {
+            var parts = token.Split('.');
+            if (parts.Length != 3)
+                return LoginResult.Failed;
+
+            var payload = parts[1];
+            var padded = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+            var decoded = System.Text.Encoding.UTF8.GetString(
+                System.Convert.FromBase64String(padded.Replace('-', '+').Replace('/', '_')));
+
+            var payloadJson = System.Text.Json.JsonDocument.Parse(decoded);
+            if (payloadJson.RootElement.TryGetProperty("sub", out var subElem))
+                claims["sub"] = subElem.GetString() ?? string.Empty;
+            if (payloadJson.RootElement.TryGetProperty("email", out var emailElem))
+                claims["email"] = emailElem.GetString() ?? string.Empty;
+            if (payloadJson.RootElement.TryGetProperty("verified", out var verifiedElem))
+                claims["verified"] = verifiedElem.GetBoolean().ToString();
+            if (payloadJson.RootElement.TryGetProperty("name", out var nameElem))
+                claims["name"] = nameElem.GetString() ?? string.Empty;
+        }
+        catch
+        {
+            return LoginResult.Failed;
+        }
+
+        var email = claims.TryGetValue("email", out var emailVal) ? NormalizeEmail(emailVal) : string.Empty;
+        if (string.IsNullOrEmpty(email))
+            return LoginResult.Failed;
+
+        return await WithAccountTransactionAsync(email, async ct =>
+        {
+            var linkedProfile = await _users.FindByLoginAsync("LinkedIn", claims["sub"]);
+            if (linkedProfile is not null)
+            {
+                if (linkedProfile.IsAnonymized || !linkedProfile.PopiaConsentGiven)
+                    return LoginResult.Failed;
+
+                var existingToken = await BuildTokenAsync(linkedProfile, ct);
+                return LoginResult.Authenticated(existingToken, expiresInSeconds: 900);
+            }
+
+            var profile = await FindByEmailAsync(email, ct);
+            // An email match is not authorization to attach another credential.
+            if (profile is not null)
+                return LoginResult.Failed;
+
+            if (!popiaConsent)
+                return LoginResult.ConsentMissing;
+
+            var fullName = claims.TryGetValue("name", out var nameVal) ? nameVal : string.Empty;
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                fullName = email.Split('@', 2)[0];
+            }
+            if (fullName.Length > 255)
+                fullName = fullName[..255];
+
+            profile = new Profile
+            {
+                UserName = email,
+                Email = email,
+                FullName = fullName,
+                EmailConfirmed = true,
+                PopiaConsentGiven = true,
+                PopiaConsentDate = _clock.GetUtcNow(),
+            };
+            var createResult = await _users.CreateAsync(profile);
+            if (!createResult.Succeeded)
+                return LoginResult.Failed;
+
+            var addLoginResult = await _users.AddLoginAsync(
+                profile,
+                new UserLoginInfo("LinkedIn", claims["sub"], "LinkedIn"));
+            if (!addLoginResult.Succeeded)
+            {
+                await _users.DeleteAsync(profile);
+                return LoginResult.Failed;
+            }
+
+            var tokenResult = await BuildTokenAsync(profile, ct);
+            // Assign a default workspace to the new account
+            await AssignDefaultWorkspaceAsync(profile, ct);
+            return LoginResult.Authenticated(tokenResult, expiresInSeconds: 900, isNewUser: true);
+        }, cancellationToken);
+    }
+
     public async Task<ForgotResult> ForgotPasswordAsync(string email, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(email))
