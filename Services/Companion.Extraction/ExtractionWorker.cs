@@ -9,7 +9,8 @@ public sealed class ExtractionWorker(
     ICompanionMessageBus bus,
     IReceiptExtractionProcessor processor,
     IOptions<ExtractionOptions> options,
-    ILogger<ExtractionWorker> logger) : BackgroundService
+    ILogger<ExtractionWorker> logger,
+    WorkerReadiness? readiness = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -21,6 +22,7 @@ public sealed class ExtractionWorker(
 
         await using var subscription = await bus.SubscribeAsync<ReceiptUploadedEvent>(
             "companion-extraction-receipt-uploaded", ProcessAsync, stoppingToken);
+        using var ready = readiness?.MarkSubscribed();
         logger.LogInformation("Subscribed to receipt extraction events.");
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }

@@ -1,3 +1,4 @@
+using Companion.Core.Extensions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Hosting;
@@ -6,9 +7,13 @@ namespace Companion.Configuration;
 
 public static class CompanionConfigurationBuilderExtensions
 {
+    private static readonly string[] StandardEnvironments =
+        [Environments.Development, Environments.Staging, Environments.Production];
+
     /// <summary>
     /// Loads appsettings.json and optional appsettings.{EnvironmentName}.json
-    /// from the host's content root. Existing host defaults are reused; later
+    /// from the host's content root. Development can also load a private local
+    /// override. Existing host defaults are reused; later
     /// providers such as user secrets, environment variables and command-line
     /// arguments retain their precedence over these files.
     /// </summary>
@@ -27,11 +32,23 @@ public static class CompanionConfigurationBuilderExtensions
             configuration.Sources.Insert(0, defaults);
         }
 
-        var environmentFile = $"appsettings.{environment.EnvironmentName}.json";
-        if (FindJsonSource(configuration, environmentFile) is null)
+        var environmentName = StandardEnvironments.FirstOrDefault(environment.IsCompanionEnvironment)
+            ?? environment.EnvironmentName;
+        var environmentFile = $"appsettings.{environmentName}.json";
+        var hostEnvironmentSettings = FindJsonSource(configuration, $"appsettings.{environment.EnvironmentName}.json");
+        var environmentSettings = FindJsonSource(configuration, environmentFile);
+        if (environmentSettings is null)
         {
-            configuration.Sources.Insert(configuration.Sources.IndexOf(defaults) + 1,
-                CreateJsonSource(environment, environmentFile, optional: true));
+            environmentSettings = CreateJsonSource(environment, environmentFile, optional: true);
+            configuration.Sources.Insert(configuration.Sources.IndexOf(defaults) + 1, environmentSettings);
+        }
+
+        const string developmentLocalFile = "appsettings.Development.Local.json";
+        if (environmentName == Environments.Development && FindJsonSource(configuration, developmentLocalFile) is null)
+        {
+            var lastEnvironmentSettings = hostEnvironmentSettings ?? environmentSettings;
+            configuration.Sources.Insert(configuration.Sources.IndexOf(lastEnvironmentSettings) + 1,
+                CreateJsonSource(environment, developmentLocalFile, optional: true));
         }
 
         return configuration;
@@ -69,7 +86,7 @@ public static class CompanionConfigurationBuilderExtensions
 
         string envName = environment.EnvironmentName;
 
-        if (envName == "Production")
+        if (environment.IsCompanionEnvironment(Environments.Production))
         {
             // Production: load only the explicit path /app/secrets.json
             string? secretsPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
@@ -89,11 +106,18 @@ public static class CompanionConfigurationBuilderExtensions
             // Note: File permission checks are omitted because File.IsReadable is not available
             // on all platforms/.NET versions. The file is assumed readable if it exists.
 
-            configuration.Sources.Add(new JsonConfigurationSource
+            var productionSecrets = new JsonConfigurationSource
             {
                 Path = secretsPath,
                 Optional = false,
-            });
+            };
+            productionSecrets.ResolveFileProvider();
+
+            var settings = FindJsonSource(configuration, $"appsettings.{envName}.json")
+                ?? FindJsonSource(configuration, "appsettings.Production.json")
+                ?? FindJsonSource(configuration, "appsettings.json");
+            var index = settings is null ? 0 : configuration.Sources.IndexOf(settings) + 1;
+            configuration.Sources.Insert(index, productionSecrets);
         }
         else
         {

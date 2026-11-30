@@ -1,29 +1,59 @@
-.PHONY: help test-db test-rabbitmq test-rabbitvh check-all
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+DOCKER ?= docker
+PYTHON ?= python3
+PROJECT_NAME ?= companion-shared
+CHECK_TIMEOUT ?= 25
+DEPLOY_TIMEOUT ?= 60
+
+ifeq ($(origin DEPLOY_ENV),undefined)
+DEPLOY_ENV := $(ROOT)/secrets/deployment.env
+endif
+# Preserve literal characters in command-line values when exporting to Python.
+override DEPLOY_ENV := $(value DEPLOY_ENV)
+override PROJECT_NAME := $(value PROJECT_NAME)
+override DOCKER := $(value DOCKER)
+override CONFIRM := $(value CONFIRM)
+
+override APPS := api web extraction notification
+override SERVICES := $(APPS) realtime reporting scheduler
+OPS := $(PYTHON) "$(ROOT)/infra/companion-ops.py"
+
+export DOCKER PROJECT_NAME DEPLOY_ENV CHECK_TIMEOUT DEPLOY_TIMEOUT CONFIRM
+export COMPANION_API_HEALTH_URL COMPANION_WEB_HEALTH_URL COMPANION_REALTIME_HEALTH_URL
+
+.PHONY: help validate-apps deploy-apps health-apps clean-apps \
+	$(addprefix deploy-,$(SERVICES)) $(addprefix health-,$(SERVICES)) $(addprefix clean-,$(SERVICES))
 
 help:
-	@echo 'Available targets:'
-	@echo '  make help          - Show this help'
-	@echo '  make test-db       - Test PostgreSQL connection'
-	@echo '  make test-rabbitmq - Test RabbitMQ (default vhost)'
-	@echo '  make test-rabbitvh - Test RabbitMQ with virtual host: compnion'
-	@echo '  make check-all     - Run all tests'
+	@printf '%s\n' \
+	  'make validate-apps           Validate the application Compose model offline' \
+	  'make deploy-apps             Build and start API, web, extraction and notification' \
+	  'make health-apps             Check API, web and worker health and shared dependencies' \
+	  'make clean-apps              Stop and remove Companion service containers' \
+	  'make deploy-<service>        Build and start one Companion service' \
+	  'make health-<service>        Check one Companion service' \
+	  'make clean-<service>         Stop and remove one Companion service container' \
+	  'Services: api web extraction notification realtime reporting scheduler' \
+	  'Set CONFIRM to the project name to authorize cleanup. Cleanup prints its scope.' \
+	  'Setup and settings: README.md, Shared infrastructure deployment.'
 
-test-db:
-	@echo 'Testing PostgreSQL connection...'
-	@PGPASSWORD=change-me psql -h localhost -p 5433 -U companion -d companion -c "SELECT 1;" 2>&1 | head -5
+validate-apps:
+	@$(OPS) validate
 
-test-rabbitmq:
-	@echo 'Testing RabbitMQ management API (default vhost)...'
-	@curl -s -u companion:change-me http://localhost:15672/api/overview 2>&1 | head -c 100
+deploy-apps:
+	@$(OPS) deploy $(APPS)
 
-test-rabbitvh:
-	@echo 'Testing RabbitMQ with virtual host: compnion'
-	@echo 'User: comp, Password: SarsCom!23'
-	@curl -s -u comp:SarsCom!23 http://localhost:15672/api/overview 2>&1 | head -c 100
-	@echo ''
-	@echo 'Checking virtual host exists...'
-	@curl -s -u comp:SarsCom!23 http://localhost:15672/api/vhosts 2>&1 | python3 -c "import sys,json; data=json.load(sys.stdin); vhosts=[v['name'] for v in data]; print('Virtual hosts:', vhosts); print('compnion exists:' , 'compnion' in vhosts)"
+health-apps:
+	@$(OPS) health $(APPS)
 
-check-all: test-db test-rabbitmq test-rabbitvh
+clean-apps:
+	@$(OPS) clean $(SERVICES)
 
-.PHONY: help test-db test-rabbitmq test-rabbitvh check-all
+$(addprefix deploy-,$(SERVICES)): deploy-%:
+	@$(OPS) deploy $*
+
+$(addprefix health-,$(SERVICES)): health-%:
+	@$(OPS) health $*
+
+$(addprefix clean-,$(SERVICES)): clean-%:
+	@$(OPS) clean $*

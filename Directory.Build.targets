@@ -1,0 +1,6 @@
+<Project>
+  <ItemGroup>
+    <Content Update="appsettings.Development.Local.json" CopyToPublishDirectory="Never" />
+    <None Update="appsettings.Development.Local.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+</Project>

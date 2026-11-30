@@ -49,21 +49,7 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
             await db.SaveChangesAsync();
         }
 
-        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-        await using (var admin = new NpgsqlConnection(adminConnection))
-        {
-            await admin.OpenAsync();
-            var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "extraction-role.sql"));
-            await using (var apply = new NpgsqlCommand(sql, admin))
-                await apply.ExecuteNonQueryAsync();
-            await using var setPassword = new NpgsqlCommand($"ALTER ROLE extraction_svc PASSWORD '{password}'", admin);
-            await setPassword.ExecuteNonQueryAsync();
-        }
-
-        var restrictedConnection = new NpgsqlConnectionStringBuilder(adminConnection)
-        {
-            Username = "extraction_svc", Password = password,
-        }.ConnectionString;
+        var restrictedConnection = await ConfigureExtractionRoleAsync(adminConnection, "extraction_svc");
         await using (var restricted = new NpgsqlConnection(restrictedConnection))
         {
             await restricted.OpenAsync();
@@ -108,6 +94,46 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         Assert.Equal(2, extraction.AttemptCount);
         Assert.Equal(2, fake.Calls);
         Assert.Equal(extraction.Id, (await verify.ExpenseImageResults.SingleAsync()).ExtractionId);
+    }
+
+    [Fact]
+    public async Task DeploymentProbeRequiresColumnGrantsOnTheMigratedSchema()
+    {
+        const string role = "extraction_probe_svc";
+        var adminConnection = await postgres.CreateEmptyDatabaseAsync();
+        using var host = CompanionHosts.Build(adminConnection);
+        var factory = host.Services.GetRequiredService<IDbContextFactory<CompanionDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        // Deployment uses a schema prepared from the checked-in migrations.
+        await db.Database.MigrateAsync(db.Database.GetMigrations().Last());
+        var restrictedConnection = await ConfigureExtractionRoleAsync(adminConnection, role);
+        Assert.Equal(0, await ExtractionDatabaseProbe.CheckAsync(restrictedConnection));
+
+        await using var connection = new NpgsqlConnection(adminConnection);
+        await connection.OpenAsync();
+        await using var revoke = new NpgsqlCommand(
+            $"REVOKE INSERT (page_no) ON public.expense_image_results FROM {role}", connection);
+        await revoke.ExecuteNonQueryAsync();
+        await using var restricted = new NpgsqlConnection(restrictedConnection);
+        await restricted.OpenAsync();
+        Assert.Equal(1, await ExtractionDatabaseProbe.CheckAsync(restrictedConnection));
+    }
+
+    private static async Task<string> ConfigureExtractionRoleAsync(string adminConnection, string role)
+    {
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        await using var admin = new NpgsqlConnection(adminConnection);
+        await admin.OpenAsync();
+        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "extraction-role.sql"));
+        await using (var apply = new NpgsqlCommand(sql.Replace("extraction_svc", role, StringComparison.Ordinal), admin))
+            await apply.ExecuteNonQueryAsync();
+        await using var setPassword = new NpgsqlCommand($"ALTER ROLE {role} PASSWORD '{password}'", admin);
+        await setPassword.ExecuteNonQueryAsync();
+
+        return new NpgsqlConnectionStringBuilder(adminConnection)
+        {
+            Username = role, Password = password,
+        }.ConnectionString;
     }
 
     private sealed class FailOnceOcr(byte[] original) : IOcrEngine

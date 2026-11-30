@@ -196,7 +196,7 @@ Sections in order: header (brand mark, light/dark toggle, Sign in, Get started) 
 - Solution layout: `Companion.Core`, `.Data`, `.Events` (models only, no logic), `.Messaging` (EasyNetQ, default conventions), `Services/*`, `Tests/Companion.Api.Tests`, `web/` submodule. **[Decided]**
 - All RabbitMQ access via `Companion.Messaging`. **[Decided]**
 - Native AOT is the target. **[Decided]**; QuestPDF and Open XML SDK AOT compatibility **unverified** (spike required before reporting architecture is committed).
-- Local: `dotnet run` against local Postgres/RabbitMQ/Seq; `appsettings.Development.json` gitignored. Deployment: docker-compose with `secrets/` pattern. **[Decided]**
+- Local: `dotnet run` against local Postgres/RabbitMQ/Seq with Git-ignored overrides in `appsettings.Development.Local.json`. Deployment: docker-compose with `secrets/` pattern. **[Decided]**
 
 ## 9. Data & contract rules
 

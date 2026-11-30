@@ -1,0 +1,127 @@
+name: companion-shared
+
+# Only Companion application containers. Published ports bind to loopback.
+x-app: &app
+  init: true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-worker: &worker
+  <<: *app
+  tmpfs:
+    - /run/companion-health:rw,nosuid,nodev,noexec,mode=1777,size=1m
+
+services:
+  companion-api:
+    <<: *app
+    build:
+      context: .
+      dockerfile: Services/Companion.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Database__ApplyMigrationsOnStartup: "false"
+      ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
+      RabbitMq__ConnectionString: ${COMPANION_API_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
+      Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
+      Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
+      Cors__AllowedOrigins: ${COMPANION_WEB_ORIGIN:-}
+    volumes:
+      - type: bind
+        source: ${COMPANION_API_SECRETS_FILE:-./secrets/deployment-api.json}
+        target: /app/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${COMPANION_API_PORT:-8080}:8080"
+    networks: [backend, frontend]
+
+  companion-web:
+    <<: *app
+    build:
+      context: ./web
+      args:
+        VITE_COMPANION_API_URL: ${COMPANION_WEB_API_URL:-}
+        VITE_GOOGLE_CLIENT_ID: ${COMPANION_GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_MOCK_MODE: "false"
+    ports:
+      - "127.0.0.1:${COMPANION_WEB_PORT:-3200}:3000"
+    networks: [frontend]
+
+  companion-extraction:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: Services/Companion.Extraction/Dockerfile
+    environment:
+      Extraction__Enabled: "true"
+      ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
+      RabbitMq__ConnectionString: ${COMPANION_EXTRACTION_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Health__WorkerReadyFile: /run/companion-health/subscribed
+    networks: [backend]
+
+  companion-notification:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: Services/Dockerfile
+      args:
+        SERVICE: Companion.Notification
+    command: [Companion.Notification.dll]
+    environment:
+      RabbitMq__ConnectionString: ${COMPANION_NOTIFICATION_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
+      Resend__From: ${COMPANION_RESEND_FROM:-}
+      Health__WorkerReadyFile: /run/companion-health/subscribed
+    networks: [backend]
+
+  companion-realtime:
+    <<: *app
+    profiles: [stubs]
+    build:
+      context: .
+      dockerfile: Services/Dockerfile
+      args:
+        SERVICE: Companion.Realtime
+    command: [Companion.Realtime.dll]
+    ports:
+      - "127.0.0.1:${COMPANION_REALTIME_PORT:-5102}:8080"
+    networks: [frontend]
+
+  companion-reporting:
+    <<: *app
+    profiles: [stubs]
+    build:
+      context: .
+      dockerfile: Services/Dockerfile
+      args:
+        SERVICE: Companion.Reporting
+    command: [Companion.Reporting.dll]
+    networks: [backend]
+
+  companion-scheduler:
+    <<: *app
+    profiles: [stubs]
+    build:
+      context: .
+      dockerfile: Services/Dockerfile
+      args:
+        SERVICE: Companion.Scheduler
+    command: [Companion.Scheduler.dll]
+    networks: [backend]
+
+networks:
+  frontend:
+    external: true
+    name: ${COMPANION_FRONTEND_NETWORK:-ict-tender-prod_frontend-net}
+  backend:
+    external: true
+    name: ${COMPANION_BACKEND_NETWORK:-ict-tender-prod_backend-net}

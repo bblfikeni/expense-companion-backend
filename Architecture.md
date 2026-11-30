@@ -228,7 +228,7 @@ Current baseline (as of last audit): 12 of 71 tests passing, mostly outbox/publi
 **Secrets**
 
 - No secrets in source, `appsettings.json`, or Docker images.
-- `appsettings.Development.json` is gitignored.
+- Shared Development defaults are in `appsettings.Development.json`. Private overrides go in the Git-ignored `appsettings.Development.Local.json`.
 - Local debug: `dotnet run` against localhost Postgres/RabbitMQ.
 - Deployment: docker-compose with the `secrets/` folder pattern; production secrets from GCP Secret Manager.
 - App must **fail on startup** if required secrets are missing (e.g. `Auth__Jwt__SigningKey`, `Auth__Otps__Pepper`). No fallback defaults for security material.

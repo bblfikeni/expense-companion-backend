@@ -26,23 +26,19 @@ try
 {
     Log.Information("Starting Companion.Api");
 
-    var builder = WebApplication.CreateBuilder(args);
+    var checkRabbitMq = args is ["--check-rabbitmq"];
+    var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+    {
+        Args = checkRabbitMq ? [] : args,
+#if DEBUG
+        EnvironmentName = Environments.Development,
+#endif
+    });
 
-    // Configuration provider precedence (lowest to highest):
-    //   1. appsettings.json
-    //   2. appsettings.{Environment}.json
-    //   3. Secrets file(s) (production: /app/secrets.json via SECRETS_FILE_PATH env var;
-    //      development: backend/Secrets/ via upward search)
-    //   4. Environment variables
-    //   5. Command-line arguments
-    // Later providers override earlier ones. This block registers them in order so that
-    // environment variables and CLI args always win over secret files.
-    IConfigurationBuilder configBuilder = builder.Configuration;
-    configBuilder.AddCompanionAppSettings(builder.Environment);
-    // Register secrets file after appsettings files; environment vars and CLI args
-    // are added by the host default pipeline and take precedence over our providers.
-    configBuilder.AddEnvironmentSecrets(builder.Environment);
-    // End of custom provider chain.
+    builder.Configuration.AddCompanionAppSettings(builder.Environment);
+#if !DEBUG
+    builder.Configuration.AddEnvironmentSecrets(builder.Environment);
+#endif
 
     builder.Host.UseSerilog();
 
@@ -76,10 +72,17 @@ try
 
     var app = builder.Build();
 
-    // Companion.Api is the gateway and the only service that owns schema migrations.
-    // Workers only verify the schema (EnsureCompanionMigrationsAppliedAsync), which is
-    // deliberately not wired anywhere yet.
-    await app.ApplyCompanionMigrationsAsync();
+    if (checkRabbitMq)
+    {
+        Environment.ExitCode = await CompanionDependencyProbe.CheckRabbitMqAsync(app.Services);
+        return;
+    }
+
+    // The shared deployment requires a schema provisioned by the database owner.
+    if (builder.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
+        await app.ApplyCompanionMigrationsAsync();
+    else
+        await app.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1);
 
     app.MapOpenApi();
     app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Companion.Api v1"));

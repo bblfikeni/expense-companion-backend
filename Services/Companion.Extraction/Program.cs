@@ -8,17 +8,30 @@ namespace Companion.Extraction;
 
 internal static class Program
 {
-    public static void Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
-        var builder = Host.CreateApplicationBuilder(args);
+        var checkPostgres = args is ["--check-postgres"];
+        var checkRabbitMq = args is ["--check-rabbitmq"];
+        var builder = Host.CreateApplicationBuilder(checkPostgres || checkRabbitMq ? [] : args);
         Configure(builder);
         using var host = builder.Build();
         var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Companion.Extraction");
         var enabled = host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.Enabled;
+        if (checkPostgres || checkRabbitMq)
+        {
+            if (!enabled)
+                return 1;
+
+            return checkPostgres
+                ? await ExtractionDatabaseProbe.CheckAsync(builder.Configuration.GetConnectionString("ExtractionDb")!)
+                : await CompanionDependencyProbe.CheckRabbitMqAsync(host.Services);
+        }
+
         logger.LogInformation("Extraction service started. Extraction enabled: {Enabled}.", enabled);
         if (!enabled)
             logger.LogInformation("Extraction is disabled; no database, broker or receipt subscription was initialized.");
         host.Run();
+        return 0;
     }
 
     internal static void Configure(HostApplicationBuilder builder)
@@ -46,6 +59,7 @@ internal static class Program
             builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
             builder.Services.AddSingleton<ReceiptExtractionProcessor>();
             builder.Services.AddSingleton<IReceiptExtractionProcessor>(sp => sp.GetRequiredService<ReceiptExtractionProcessor>());
+            builder.Services.AddSingleton<WorkerReadiness>();
             builder.Services.AddHostedService<ExtractionWorker>();
             builder.Services.AddHostedService<ReceiptRecoveryWorker>();
         }

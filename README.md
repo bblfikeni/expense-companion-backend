@@ -47,14 +47,14 @@ Services never reference each other. Central package management is enabled in
 cp .env.example .env        # then edit the credentials
 docker compose up -d        # postgres, rabbitmq, seq
 
-# Configure local API secrets in Services/Companion.Api/appsettings.Development.json.
+# Configure local API secrets in Services/Companion.Api/appsettings.Development.Local.json.
 # This file is ignored by git. Generate independent keys with:
 openssl rand -base64 48
 openssl rand -base64 48
 # Use the first value for Auth:Jwt:SigningKey and the second for Auth:Otps:Pepper.
 # Update ConnectionStrings:CompanionDb to match your PostgreSQL instance.
 # Set RabbitMq:ConnectionString in both ignored API and Notification
-# appsettings.Development.json files to the same RabbitMQ connection string.
+# appsettings.Development.Local.json files to the same RabbitMQ connection string.
 # For real email delivery, set Resend__ApiKey and Resend__From (a verified sender).
 
 dotnet build SarsCompanion.slnx -c Release
@@ -131,6 +131,87 @@ Compose file or image. Verify the bundled language data with:
 docker compose -f Services/Companion.Extraction/compose.yml run --rm \
   --entrypoint tesseract extraction --list-langs
 ```
+
+### Shared infrastructure deployment
+
+Run these commands from the repository root on the deployment host. Install GNU
+Make, Docker with the Compose plugin, Python 3, and curl. `DOCKER` can point to
+an alternate Docker executable. Use `DOCKER_CONTEXT` to select a named context.
+Confirm the Docker context and port availability before deploying. The Makefile
+uses `docker-compose.apps.yml` and the separate project name `companion-shared`.
+To override the project name, choose a unique name beginning with `companion-`.
+
+The ICT Tender Platform Compose configuration derives the network names
+`ict-tender-prod_backend-net` and `ict-tender-prod_frontend-net`. Confirm the
+actual names on the deployment host. The app Compose file references them as
+external networks. Override them with `COMPANION_BACKEND_NETWORK` and
+`COMPANION_FRONTEND_NETWORK`. PostgreSQL and RabbitMQ are on the backend network
+in the ICT configuration. Supply the actual host, port, TLS options and
+credentials in each connection string. The service names used for discovery are
+prefixed with `companion-`, such as `companion-api` and `companion-web`.
+
+The infrastructure owner must provide an existing Companion database with the
+current Companion migrations, a least-privilege extraction account with the
+grants in `infra/sql/extraction-role.sql`, and a dedicated Companion RabbitMQ
+vhost with permissions for Companion publishers and consumers. The API checks
+migration history at startup in this deployment. Use the same Companion vhost
+for all three broker connections. The workers declare and use their application
+queues in that vhost when they run. Any public DNS, TLS and proxy routing are
+configured separately by the infrastructure owner. Seq and Mailpit are local
+development services and are outside the shared deployment.
+
+Put deployment settings in `secrets/deployment.env` or point `DEPLOY_ENV` to a
+private Compose-format environment file. Store it and the API JSON secrets file
+under the root `secrets/` directory or outside the checkout. A root `.env` or
+`.env.*` file is also accepted. Deployment checks both the supplied locations
+and their symlink targets against the Docker build contexts. Restrict access to
+these files and keep them out of version control. Exported environment variables
+can also supply settings. Use Compose quoting for connection strings and values
+containing `$`.
+
+| Settings | Required by | Value |
+| --- | --- | --- |
+| `COMPANION_API_DB` | API | Npgsql connection string for the existing Companion database |
+| `COMPANION_EXTRACTION_DB` | Extraction | Npgsql connection string using the extraction account for the same database |
+| `COMPANION_API_RABBITMQ`, `COMPANION_EXTRACTION_RABBITMQ`, `COMPANION_NOTIFICATION_RABBITMQ` | Respective services | EasyNetQ connection strings with the broker endpoint, credentials and `virtualHost` |
+| `COMPANION_RABBITMQ_VHOST` | API, Extraction, Notification | Exact name of the pre-provisioned Companion-only vhost |
+| `COMPANION_JWT_SIGNING_KEY`, `COMPANION_OTP_PEPPER` | API | Independent Base64 secrets, each decoding to at least 32 bytes |
+| `COMPANION_API_SECRETS_FILE` | API | Production JSON configuration, default `secrets/deployment-api.json`. Use `{}` if all settings come from the environment. The API container's non-root user needs read access to the file. Compose mounts it read-only. |
+| `COMPANION_WEB_ORIGIN` | API | Exact browser-facing HTTPS web origin for CORS |
+| `COMPANION_WEB_API_URL` | Web | Browser-facing HTTPS API base URL, baked into the web build |
+| `COMPANION_RESEND_API_KEY`, `COMPANION_RESEND_FROM` | Notification | Resend credential and verified sender |
+| `COMPANION_GOOGLE_CLIENT_ID` | API/Web, optional | Public Google OAuth client ID |
+| `COMPANION_API_PORT`, `COMPANION_WEB_PORT`, `COMPANION_REALTIME_PORT` | Respective services, optional | Loopback host ports, default `8080`, `3200`, `5102`. Container ports are `8080`, `3000`, `8080`. |
+
+| Command | Effect |
+| --- | --- |
+| `make help` | List operations |
+| `make validate-apps DEPLOY_ENV=/dev/null` | Validate the Compose model offline with defaults. Omit the override to validate using your deployment settings. |
+| `make deploy-apps` | Build and start the API, web, enabled extraction worker and notification worker |
+| `make deploy-web` | Build and start one service. Substitute `api`, `extraction`, `notification`, `realtime`, `reporting` or `scheduler` as needed. The last three are currently stubs and are individually opt-in. |
+| `make health-apps` | Check the four default services. Use `make health-api` (or another service name) for a partial deployment. |
+| `make clean-apps CONFIRM=companion-shared` | Stop and remove all defined Companion app containers in the project, including opt-in services, with their container logs and writable layers |
+| `make clean-web CONFIRM=companion-shared` | Stop and remove only this project's web containers. Use the configured `PROJECT_NAME` as `CONFIRM`. |
+
+After Compose starts the selected containers, deployment waits for their health
+checks to pass. `DEPLOY_TIMEOUT` defaults to 60 seconds for this readiness phase.
+If a check keeps failing, deployment reports it and returns a nonzero status.
+API `/health` checks PostgreSQL. Web `/` and Realtime `/health` check HTTP
+responses. API, Extraction, and Notification open authenticated RabbitMQ
+channels using their own service settings. Extraction also checks its required
+PostgreSQL objects and grants through catalog queries. Extraction and Notification
+mark readiness after setting up their subscriptions. The health commands read that
+marker separately from checking broker connectivity. The probes do not consume
+messages or send test emails. Reporting and Scheduler report container running state.
+Each health command step has a `CHECK_TIMEOUT` (default 25 seconds), and failures
+return a nonzero status. Supply `COMPANION_API_HEALTH_URL`,
+`COMPANION_WEB_HEALTH_URL` or `COMPANION_REALTIME_HEALTH_URL` as Make or exported
+environment variables to check different HTTP endpoints. Defaults use this
+deployment's published loopback ports. Cleanup leaves images, bind-mounted
+files, volumes, external networks, and shared data in place. If the deployment
+environment file is unavailable, add `DEPLOY_ENV=/dev/null` to the cleanup command.
+
+### Database development and tests
 
 EF Core design-time commands read the connection string from the environment.
 Set `ConnectionStrings__CompanionDb` to a connection string for your local
@@ -226,7 +307,7 @@ their regular virtual host, and configure a verified sender and API key.
   provider acceptance. Persistent delivery failures go to EasyNetQ's error handling.
   Set `Channels__Email__Enabled=false` to disable email consumption explicitly.
   Configure `RabbitMq:ConnectionString` identically for the API and worker, using
-  environment variables or their ignored `appsettings.Development.json` files.
+  environment variables or their ignored `appsettings.Development.Local.json` files.
   Outbox payloads contain plaintext delivery codes; access control and a retention
   policy are required for deployment.
 - Extraction has receipt merging and field parsers for vendor, date, total, VAT,
@@ -257,10 +338,19 @@ their regular virtual host, and configure a verified sender and API key.
   `appsettings.{EnvironmentName}.json` from the service content root, reusing
   .NET host defaults without adding duplicate providers. Environment variables,
   command-line arguments and existing later overrides retain their precedence.
+  Each .NET service includes `appsettings.Development.json`, `appsettings.Staging.json`,
+  and `appsettings.Production.json` for shared, non-secret overrides. Development
+  also loads the ignored `appsettings.Development.Local.json` after the shared file.
+  If another checkout has private values in `appsettings.Development.json`, move
+  that file to `appsettings.Development.Local.json` before updating the checkout.
   Files added by the extension reload on change. The API currently validates and
   captures its auth and messaging options at startup, so restart after changing them.
-  Set `DOTNET_ENVIRONMENT=Development` when running workers to load their local
-  Development files. The API and Realtime launch profiles already select Development.
+  Debug builds of the API always select Development and load `appsettings.json`
+  followed by `appsettings.Development.json` and any local Development overrides.
+  Keep local secrets in the ignored `.Local.json` file. The API loads deployment
+  secrets files in Release builds. Set `DOTNET_ENVIRONMENT=Development` when
+  running workers to load their local Development files. The Realtime launch
+  profile selects Development.
 
 - The API applies migrations before startup and `/health` checks PostgreSQL
   connectivity. Realtime currently exposes a static liveness endpoint.

@@ -19,18 +19,53 @@ public sealed class ConfigurationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Development")]
-    [InlineData("Staging")]
-    [InlineData("Production")]
-    public void EnvironmentFile_OverridesDefaults_WhilePreservingOtherDefaultValues(string environmentName)
+    [InlineData("development", "Development")]
+    [InlineData("staging", "Staging")]
+    [InlineData("production", "Production")]
+    [InlineData("Testing", "Testing")]
+    public void EnvironmentFile_OverridesDefaults_WhilePreservingOtherDefaultValues(string environmentName, string fileEnvironment)
     {
-        File.WriteAllText(Path.Combine(_contentRoot, $"appsettings.{environmentName}.json"),
+        File.WriteAllText(Path.Combine(_contentRoot, $"appsettings.{fileEnvironment}.json"),
             """{"Layered":"environment"}""");
         using var configuration = (ConfigurationRoot)new ConfigurationBuilder()
             .AddCompanionAppSettings(EnvironmentFor(environmentName)).Build();
 
         Assert.Equal("environment", configuration["Layered"]);
         Assert.Equal("fallback", configuration["BaseOnly"]);
+    }
+
+    [Theory]
+    [InlineData("Development", "local")]
+    [InlineData("Production", "base")]
+    public void PrivateDevelopmentOverrides_AreDevelopmentOnly(string environmentName, string expected)
+    {
+        File.WriteAllText(Path.Combine(_contentRoot, "appsettings.Development.json"),
+            """{"Layered":"shared-development"}""");
+        File.WriteAllText(Path.Combine(_contentRoot, "appsettings.Development.Local.json"),
+            """{"Layered":"local"}""");
+
+        using var configuration = (ConfigurationRoot)new ConfigurationBuilder()
+            .AddCompanionAppSettings(EnvironmentFor(environmentName)).Build();
+
+        Assert.Equal(expected, configuration["Layered"]);
+    }
+
+    [Fact]
+    public void PrivateDevelopmentOverrides_WinOverCaseInsensitiveHostDefaults()
+    {
+        File.WriteAllText(Path.Combine(_contentRoot, "appsettings.development.json"),
+            """{"Layered":"host-development"}""");
+        File.WriteAllText(Path.Combine(_contentRoot, "appsettings.Development.Local.json"),
+            """{"Layered":"local"}""");
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            ContentRootPath = _contentRoot,
+            EnvironmentName = "development",
+        });
+        using var configuration = builder.Configuration;
+        configuration.AddCompanionAppSettings(builder.Environment);
+
+        Assert.Equal("local", configuration["Layered"]);
     }
 
     [Fact]
@@ -55,6 +90,8 @@ public sealed class ConfigurationTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_contentRoot, "appsettings.Development.json"),
             """{"EnvWins":"environment-file","CliWins":"environment-file"}""");
+        File.WriteAllText(Path.Combine(_contentRoot, "appsettings.Development.Local.json"),
+            """{"EnvWins":"local-file","CliWins":"local-file"}""");
         var prefix = $"COMPANION_CONFIG_TEST_{Guid.NewGuid():N}_";
         Environment.SetEnvironmentVariable(prefix + "EnvWins", "environment-variable");
         Environment.SetEnvironmentVariable(prefix + "CliWins", "environment-variable");
@@ -90,8 +127,37 @@ public sealed class ConfigurationTests : IDisposable
         configuration.AddCompanionAppSettings(builder.Environment);
         configuration.AddCompanionAppSettings(builder.Environment);
 
-        Assert.Equal(count, configuration.Sources.Count);
+        Assert.Equal(count + 1, configuration.Sources.Count);
         Assert.Equal("command-line", configuration["Layered"]);
+    }
+
+    [Fact]
+    public void ProductionSecrets_LoadFromAbsolutePath_BelowEnvironmentOverrides()
+    {
+        var secretsPath = Path.Combine(_contentRoot, "deployment.json");
+        File.WriteAllText(secretsPath, """{"Layered":"secrets","Database":{"ApplyMigrationsOnStartup":true}}""");
+        var previousPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
+        var prefix = $"COMPANION_CONFIG_TEST_{Guid.NewGuid():N}_";
+        var migrationSetting = prefix + "Database__ApplyMigrationsOnStartup";
+        Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", secretsPath);
+        Environment.SetEnvironmentVariable(migrationSetting, "false");
+        try
+        {
+            var production = EnvironmentFor("production");
+            using var config = (ConfigurationRoot)new ConfigurationBuilder()
+                .AddEnvironmentVariables(prefix)
+                .AddCompanionAppSettings(production)
+                .AddEnvironmentSecrets(production)
+                .Build();
+
+            Assert.Equal("secrets", config["Layered"]);
+            Assert.Equal("false", config["Database:ApplyMigrationsOnStartup"]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", previousPath);
+            Environment.SetEnvironmentVariable(migrationSetting, null);
+        }
     }
 
     private IHostEnvironment EnvironmentFor(string environmentName) => new TestEnvironment

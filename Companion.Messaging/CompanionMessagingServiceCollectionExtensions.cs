@@ -36,6 +36,12 @@ public static class CompanionMessagingServiceCollectionExtensions
         services.AddEasyNetQ(sp =>
         {
             var connection = sp.GetRequiredService<IConnectionStringParser>().Parse(options.ConnectionString);
+            var requiredVirtualHost = rabbitMqSection["RequiredVirtualHost"];
+            if (requiredVirtualHost is not null &&
+                (string.IsNullOrWhiteSpace(requiredVirtualHost) || requiredVirtualHost is "/" or "bot" or "prod" ||
+                 connection.VirtualHost != requiredVirtualHost))
+                throw new InvalidOperationException("RabbitMQ requires the configured Companion-only virtual host.");
+
             // A successful publish must mean the broker accepted a routed,
             // persistent message, even if the connection string disables these.
             connection.PublisherConfirms = true;

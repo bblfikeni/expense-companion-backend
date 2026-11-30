@@ -8,7 +8,8 @@ public sealed class NotificationWorker(
     ICompanionMessageBus bus,
     NotificationTemplateRenderer templates,
     IEnumerable<INotificationSender> senders,
-    TimeProvider clock) : BackgroundService
+    TimeProvider clock,
+    WorkerReadiness? readiness = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -30,6 +31,7 @@ public sealed class NotificationWorker(
             (request, ct) => ProcessAsync(sender, request.EventId, request.ExpiresAtUtc, () => templates.Render(request), ct),
             stoppingToken);
 
+        using var ready = readiness?.MarkSubscribed();
         logger.LogInformation(" Subscribed to email verification and password reset events.");
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }

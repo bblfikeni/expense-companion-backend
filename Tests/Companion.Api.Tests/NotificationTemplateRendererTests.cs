@@ -1,6 +1,7 @@
 using Companion.Events;
 using Companion.Notification;
 using Companion.Messaging;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -60,6 +61,33 @@ public sealed class NotificationTemplateRendererTests
     }
 
     [Fact]
+    public async Task Worker_MarksReadinessOnlyAfterBothSubscriptions_AndClearsItOnStop()
+    {
+        using var directory = new TemporaryDirectory();
+        var marker = Path.Combine(directory.Path, "subscribed");
+        using var configuration = (ConfigurationRoot)new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Health:WorkerReadyFile"] = marker }).Build();
+        var allowPasswordSubscription = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bus = new RecordingBus(allowPasswordSubscription.Task);
+        using var worker = new NotificationWorker(NullLogger<NotificationWorker>.Instance, bus, _renderer,
+            [new BlockingSender()], TimeProvider.System, new WorkerReadiness(configuration));
+        await worker.StartAsync(default);
+        try
+        {
+            await bus.PasswordResetStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(File.Exists(marker));
+            allowPasswordSubscription.SetResult();
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!File.Exists(marker))
+                await Task.Delay(20, timeout.Token);
+        }
+        finally { await worker.StopAsync(default); }
+
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
     public async Task Worker_AwaitsProviderAcceptance_AndPropagatesDeliveryFailures()
     {
         var bus = new RecordingBus();
@@ -113,25 +141,38 @@ public sealed class NotificationTemplateRendererTests
         }
     }
 
-    private sealed class RecordingBus : ICompanionMessageBus
+    private sealed class RecordingBus(Task? allowPasswordSubscription = null) : ICompanionMessageBus
     {
         public int SubscriptionCount { get; private set; }
         public TaskCompletionSource<Func<EmailVerificationRequested, CancellationToken, Task>> Handler { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource PasswordResetStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task PublishAsync<T>(T message, CancellationToken cancellationToken = default) where T : class
             => throw new NotSupportedException();
-        public Task<IAsyncDisposable> SubscribeAsync<T>(string subscriptionId,
+        public async Task<IAsyncDisposable> SubscribeAsync<T>(string subscriptionId,
             Func<T, CancellationToken, Task> handler, CancellationToken cancellationToken = default) where T : class
         {
             SubscriptionCount++;
             if (typeof(T) == typeof(EmailVerificationRequested))
                 Handler.TrySetResult((Func<EmailVerificationRequested, CancellationToken, Task>)(object)handler);
-            return Task.FromResult<IAsyncDisposable>(new Subscription());
+            if (typeof(T) == typeof(PasswordResetRequested) && allowPasswordSubscription is not null)
+            {
+                PasswordResetStarted.TrySetResult();
+                await allowPasswordSubscription.WaitAsync(cancellationToken);
+            }
+            return new Subscription();
         }
         private sealed class Subscription : IAsyncDisposable
         {
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("companion-readiness-");
+        public string Path => _directory.FullName;
+        public void Dispose() => _directory.Delete(recursive: true);
     }
 
     private static void AssertReceiptTheme(RenderedNotification result)
