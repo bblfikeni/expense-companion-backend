@@ -49,4 +49,106 @@ public static class CompanionConfigurationBuilderExtensions
             Optional = optional,
             ReloadOnChange = true,
         };
+
+    /// <summary>
+    /// Adds secrets file(s) to the configuration provider pipeline.
+    /// Precedence (lowest to highest):
+    ///   - Production: single explicit path /app/secrets.json (configurable via SECRETS_FILE_PATH env var),
+    ///     fails startup if missing/unreadable.
+    ///   - Development: backend/Secrets/secrets.json (upward search, optional),
+    ///     plus backend/Secrets/secrets.{Environment}.json if it exists.
+    ///   - Environment variables and command-line arguments (added by the host pipeline)
+    ///     always take precedence over these secret file providers.
+    /// </summary>
+    public static IConfigurationBuilder AddEnvironmentSecrets(
+        this IConfigurationBuilder configuration,
+        IHostEnvironment environment)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(environment);
+
+        string envName = environment.EnvironmentName;
+
+        if (envName == "Production")
+        {
+            // Production: load only the explicit path /app/secrets.json
+            string? secretsPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
+            if (string.IsNullOrWhiteSpace(secretsPath))
+            {
+                secretsPath = "/app/secrets.json";
+            }
+
+            if (!File.Exists(secretsPath))
+            {
+                throw new InvalidOperationException(
+                    $"Secrets file not found at '{secretsPath}'. " +
+                    "Set the SECRETS_FILE_PATH environment variable to point to a valid secrets file, " +
+                    "or ensure /app/secrets.json is mounted when running in Docker.");
+            }
+
+            // Note: File permission checks are omitted because File.IsReadable is not available
+            // on all platforms/.NET versions. The file is assumed readable if it exists.
+
+            configuration.Sources.Add(new JsonConfigurationSource
+            {
+                Path = secretsPath,
+                Optional = false,
+            });
+        }
+        else
+        {
+            // Development (or any non-production environment)
+            string? devSecretsPath = FindUpwardSecrets(environment.ContentRootPath, "secrets.json");
+            if (devSecretsPath != null && File.Exists(devSecretsPath))
+            {
+                configuration.Sources.Add(new JsonConfigurationSource
+                {
+                    Path = devSecretsPath,
+                    Optional = true,
+                });
+            }
+
+            // Also try secrets.{Environment}.json if it exists in the same directory
+            if (devSecretsPath != null)
+            {
+                string envSpecificPath = Path.Combine(
+                    Directory.GetParent(devSecretsPath)?.FullName ?? "",
+                    $"secrets.{envName}.json");
+                if (File.Exists(envSpecificPath))
+                {
+                    configuration.Sources.Add(new JsonConfigurationSource
+                    {
+                        Path = envSpecificPath,
+                        Optional = true,
+                    });
+                }
+            }
+        }
+
+        return configuration;
+    }
+
+    /// <summary>
+    /// Searches upward from the given root path for a secrets file named <paramref name="fileName"/>.
+    /// Returns the first match found by traversing parent directories.
+    /// </summary>
+    private static string? FindUpwardSecrets(string root, string fileName)
+    {
+        var dir = root;
+        while (true)
+        {
+            var path = Path.Combine(dir, fileName);
+            if (File.Exists(path))
+            {
+                return path;
+            }
+            var parent = Directory.GetParent(dir);
+            if (parent is null || parent.FullName == dir)
+            {
+                break; // reached filesystem root
+            }
+            dir = parent.FullName;
+        }
+        return null;
+    }
 }

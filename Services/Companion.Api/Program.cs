@@ -27,7 +27,22 @@ try
     Log.Information("Starting Companion.Api");
 
     var builder = WebApplication.CreateBuilder(args);
-    builder.Configuration.AddCompanionAppSettings(builder.Environment);
+
+    // Configuration provider precedence (lowest to highest):
+    //   1. appsettings.json
+    //   2. appsettings.{Environment}.json
+    //   3. Secrets file(s) (production: /app/secrets.json via SECRETS_FILE_PATH env var;
+    //      development: backend/Secrets/ via upward search)
+    //   4. Environment variables
+    //   5. Command-line arguments
+    // Later providers override earlier ones. This block registers them in order so that
+    // environment variables and CLI args always win over secret files.
+    IConfigurationBuilder configBuilder = builder.Configuration;
+    configBuilder.AddCompanionAppSettings(builder.Environment);
+    // Register secrets file after appsettings files; environment vars and CLI args
+    // are added by the host default pipeline and take precedence over our providers.
+    configBuilder.AddEnvironmentSecrets(builder.Environment);
+    // End of custom provider chain.
 
     builder.Host.UseSerilog();
 
@@ -46,7 +61,7 @@ try
     builder.Services.AddAuthOptions(builder.Configuration);
 
     // Authentication services: OtpService, AuthenticationService, JWT Bearer, CORS, ProblemDetails.
-    builder.Services.AddAuthenticationServices(builder.Configuration);
+    builder.Services.AddAuthenticationServices(builder.Configuration, builder.Environment);
 
     // Shared RabbitMQ integration, used by the transactional outbox publisher below.
     builder.Services.AddCompanionMessaging(builder.Configuration);

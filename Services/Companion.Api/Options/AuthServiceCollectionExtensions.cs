@@ -22,7 +22,8 @@ public static class AuthenticationServiceCollectionExtensions
 {
     public static IServiceCollection AddAuthenticationServices(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IWebHostEnvironment environment)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -105,15 +106,41 @@ public static class AuthenticationServiceCollectionExtensions
             };
         });
 
-        // ---- CORS - exact configured origin, no wildcard ----
-        var corsOrigin = configuration["Cors:AllowedOrigin"]
-            ?? throw new InvalidOperationException("Cors:AllowedOrigin is required.");
+        // ---- CORS - comma-separated origins with production validation ----
+        var corsOriginsRaw = configuration["Cors:AllowedOrigins"]
+            ?? throw new InvalidOperationException("Cors:AllowedOrigins is required.");
+
+        // Parse comma-separated origins
+        var corsOrigins = corsOriginsRaw
+            .Split(',')
+            .Select(o => o.Trim())
+            .Where(o => !string.IsNullOrEmpty(o))
+            .ToList();
+
+        // Production CORS validation: reject origins containing localhost,
+        // 127.0.0.1, or non-HTTPS scheme
+        if (environment.IsProduction())
+        {
+            var insecureOrigins = corsOrigins
+                .Where(o => o.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
+                            o.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                            !o.StartsWith("https://", StringComparison.Ordinal))
+                .ToList();
+
+            if (insecureOrigins.Any())
+            {
+                throw new InvalidOperationException(
+                    $"Production CORS must only use HTTPS origins. " +
+                    "The following insecure origins were found: " +
+                    string.Join(", ", insecureOrigins));
+            }
+        }
 
         services.AddCors(options =>
         {
             options.AddPolicy("companion-web", policy =>
             {
-                policy.WithOrigins(corsOrigin)
+                policy.WithOrigins(corsOrigins.ToArray())
                     .AllowAnyHeader()
                     .WithMethods("GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS")
                     .WithExposedHeaders("ETag", "Location");
