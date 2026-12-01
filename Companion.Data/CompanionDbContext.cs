@@ -128,6 +128,8 @@ public class CompanionDbContext
             entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("timestamp with time zone");
 
             entity.HasIndex(e => e.Token).IsUnique();
+            entity.HasIndex(e => e.SessionId);
+            entity.Property(e => e.SessionId).HasDefaultValueSql("gen_random_uuid()");
 
             entity.HasOne(e => e.Profile)
                 .WithMany()
@@ -271,6 +273,19 @@ public class CompanionDbContext
         });
 
         SeedPlatformAdmin(builder);
+
+        builder.Entity<BillingCheckout>(entity =>
+        {
+            entity.ToTable("billing_checkouts");
+            entity.HasIndex(checkout => new { checkout.ProfileId, checkout.Sandbox });
+            entity.HasOne(checkout => checkout.Profile).WithMany().HasForeignKey(checkout => checkout.ProfileId);
+        });
+        builder.Entity<BillingPayment>(entity =>
+        {
+            entity.ToTable("billing_payments");
+            entity.HasKey(payment => new { payment.Sandbox, payment.ProviderPaymentId });
+            entity.HasOne(payment => payment.Checkout).WithMany().HasForeignKey(payment => payment.CheckoutId);
+        });
     }
 
     /// <summary>
@@ -313,6 +328,8 @@ public class CompanionDbContext
     public DbSet<OtpCode> OtpCodes => Set<OtpCode>();
 
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<BillingCheckout> BillingCheckouts => Set<BillingCheckout>();
+    public DbSet<BillingPayment> BillingPayments => Set<BillingPayment>();
 
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 

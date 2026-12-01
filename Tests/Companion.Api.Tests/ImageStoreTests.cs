@@ -26,12 +26,29 @@ public sealed class ImageStoreTests(PostgresFixture postgres)
         await using var db = factory.CreateDbContext();
         if (upgrade)
         {
-            await db.GetService<IMigrator>().MigrateAsync("20261126142810_AddExtractionConstraints");
-            db.Users.Add(new Profile { UserName = "existing", FullName = "Existing", PopiaConsentDate = DateTimeOffset.UtcNow });
-            await db.SaveChangesAsync();
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261126142810_AddExtractionConstraints");
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO profiles (user_name, full_name, popia_consent_given, popia_consent_date,
+                    email_confirmed, phone_number_confirmed, two_factor_enabled, lockout_enabled, access_failed_count)
+                VALUES ('existing', 'Existing', TRUE, now(), TRUE, FALSE, FALSE, FALSE, 0)
+                """);
+            await migrator.MigrateAsync("20261201134125_AddPayfastBilling");
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO refresh_tokens (profile_id, token, security_stamp, created_at, expires_at, consumed)
+                SELECT id, 'legacy-token-digest', 'legacy-stamp', now(), now() + interval '1 day', FALSE
+                FROM profiles WHERE user_name = 'existing'
+                """);
         }
         await db.Database.MigrateAsync();
         Assert.Equal(upgrade ? 1 : 0, await db.Users.CountAsync());
+        if (upgrade)
+        {
+            var session = await db.RefreshTokens.SingleAsync();
+            Assert.Equal("legacy-token-digest", session.Token);
+            Assert.NotEqual(Guid.Empty, session.SessionId);
+            Assert.False(session.Consumed);
+        }
         await db.Database.OpenConnectionAsync();
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.CommandText = "SELECT attstorage FROM pg_attribute WHERE attrelid = 'expense_image_blobs'::regclass AND attname = 'data' AND atttypid = 'bytea'::regtype";

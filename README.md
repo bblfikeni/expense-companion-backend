@@ -74,10 +74,10 @@ docker compose -f web/compose.yml up -d --build
 ```
 
 Only the web container is started; the API and infrastructure must be run
-separately. Open `http://localhost:3000`. The browser uses
+separately. Open `http://localhost:3200`. The browser uses
 `COMPANION_WEB_API_URL` (default `http://localhost:8080`), not Docker's internal
 `api` hostname. Configure the external API's CORS allowed origin to the exact
-browser origin (default `http://localhost:3000`). Set `COMPANION_WEB_PORT` and
+browser origin (default `http://localhost:3200`). Set `COMPANION_WEB_PORT` and
 `COMPANION_WEB_API_URL` in the environment as needed. Vite embeds the API URL, mock-mode flag and
 Google client ID at build time, so rebuild with `--build` after changing them.
 Google client IDs are public; do not put secrets in frontend build arguments.
@@ -96,14 +96,16 @@ COMPANION_API_DB='Host=host.docker.internal;Port=5432;Database=companion;Usernam
 COMPANION_API_RABBITMQ='host=host.docker.internal;username=companion;password=YOUR_PASSWORD' \
 COMPANION_JWT_SIGNING_KEY='YOUR_RANDOM_SIGNING_KEY' \
 COMPANION_OTP_PEPPER='YOUR_RANDOM_OTP_PEPPER' \
+COMPANION_WEB_ORIGIN='https://your-web-origin.example' \
 docker compose -f Services/Companion.Api/compose.yml up -d --build
 ```
 
 The API binds to `127.0.0.1:8080` by default (`COMPANION_API_PORT` overrides the
-host port), applies pending database migrations at startup, and exposes
-`/health`. Its database account must therefore be allowed to apply migrations.
-Set `COMPANION_WEB_ORIGIN` to the exact browser origin when it differs from
-`http://localhost:3000`. Container-to-host URLs vary by Docker platform; use
+host port), checks the existing schema, and exposes `/health`. The database
+owner applies migrations before startup. The API mounts the production JSON
+settings at `/app/secrets.json`; `COMPANION_API_SECRETS_FILE` can override the
+default `secrets/deployment-api.json`. Set `COMPANION_WEB_ORIGIN` to the exact
+browser-facing HTTPS origin. Container-to-host URLs vary by Docker platform; use
 `host.docker.internal` where supported or provide another address reachable
 from the container.
 
@@ -228,14 +230,69 @@ Docker must be running when executing the full suite.
 
 To use live authentication in `web/`, set `VITE_COMPANION_API_URL=http://localhost:5101`
 in `web/.env.development.local` and restart Vite. `bun run dev:mobile` uses the HTTPS
-development proxy. For direct HTTP development, set `Cors__AllowedOrigin` on the API
+development proxy. For direct HTTP development, set `Cors__AllowedOrigins` on the API
 to the exact web origin. Leave the API URL unset to use the public demo. For Google, set
 `VITE_GOOGLE_CLIENT_ID` to the same OAuth web client ID as `Auth__Google__ClientId`
 and register the web origin as an authorised JavaScript origin. Registration and
 password recovery require the Notification worker to deliver codes. Live sign-in
-lasts until the access token expires or the page reloads. The workspace still
-shows sample expense records. In live mode the receipt gallery shows the signed-in
-user’s uploaded images from workspaces they can still access.
+renews the 15-minute access token using an HTTP-only cookie and restores the
+session on reload. Use the same site for the browser and API, such as HTTPS
+subdomains of the same domain, or route API calls through a same-origin proxy.
+Sign out revokes the browser session. Microsoft and LinkedIn sign-in are disabled
+pending verified provider configuration. Live users can select a workspace, save
+business and profile settings, enter expenses manually, review and approve OCR
+results, attach proof, and export recorded expenses.
+Apply the current migrations to the Companion database before starting the shared
+deployment. The receipt gallery lists the signed-in user’s uploads in the selected workspace.
+Existing sessions keep their expiry. A rotation after the migration links the
+renewed cookie to its predecessor for sign-out.
+
+Manual entry requires the VAT amount shown on the document. Enter 0 when there
+is no VAT. The browser keeps an unresolved manual submission in IndexedDB for
+the signed-in profile and workspace so it can retry the same data after a reload.
+Once an OCR expense is approved, repeated submissions of the same details are safe.
+
+When the API sits behind a reverse proxy, configure `ReverseProxy:TrustedProxies`
+with the exact address or addresses of the trusted proxy, even when Payfast is
+disabled. The immediate proxy must supply the real client IP as the last
+`X-Forwarded-For` value. Set the addresses in the API configuration mounted by
+Compose, or pass `ReverseProxy__TrustedProxies__0` to the API container.
+The legacy `Payfast:TrustedProxies` key remains a fallback.
+
+### Payfast billing
+
+The API reads the `Payfast` configuration section. Debug loads shared defaults
+from `appsettings.Development.json` and private values from the ignored
+`appsettings.Development.Local.json`. For Docker, supply that section in the API
+JSON file from `secrets/`, mounted read-only at `/app/secrets.json` by Compose.
+Environment variables such as `Payfast__Enabled` can override individual settings.
+
+- Start with `Enabled=true` and `Sandbox=true` using `MerchantId`, `MerchantKey`
+  and `Passphrase` from your Payfast sandbox account.
+- Set `MonthlyAmountCents` and `AnnualAmountCents` using integer ZAR cents.
+- Set `ReturnUrl` and `CancelUrl` to the browser’s HTTPS subscription page and
+  `NotifyUrl` to the public HTTPS path `/api/billing/payfast/notify` on the API.
+- Set `NotificationNetworks` to Payfast’s current callback CIDRs.
+- Set `CheckoutTtlMinutes` to the time Companion permits a hosted checkout to
+  resume. It defaults to 30 minutes. A retry within this time uses the original
+  price. An expired checkout blocks replacement until it is reconciled.
+- Configure `ReconcilerProfileIds` with the Companion public profile IDs of
+  trusted billing operators. After Payfast confirms that the original checkout
+  is closed and unpaid, an operator can call
+  `POST /api/billing/payfast/checkouts/{id}/reconcile` with their bearer token
+  and a JSON body containing `providerReference`. Use the provider’s case or
+  confirmation reference. Companion records the operator, time and reference.
+  A verified cancellation notification also closes the checkout. If a verified
+  payment later arrives for an operator-closed checkout, Companion records it
+  and blocks further checkout until the related subscription is cancelled in
+  Payfast and the cancellation is confirmed.
+
+The API records a paid period after it verifies the notification source,
+signature, amount and Payfast’s server confirmation. Repeated notifications for
+the same payment do not extend the period twice. Sandbox and live billing records
+are separate. The account Settings link opens billing status and checkout. Manage
+subscription cancellation in Payfast and keep the notification endpoint enabled.
+[Payfast custom integration and callback requirements](https://developers.payfast.co.za/documentation/)
 
 `GET /api/images` lists those uploads and requires `images:read`. It returns image
 metadata with the expense ID and a `nextBefore` cursor. The default page contains

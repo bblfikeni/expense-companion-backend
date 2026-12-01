@@ -11,6 +11,14 @@ services:
       Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
       Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
       Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
-      Cors__AllowedOrigin: ${COMPANION_WEB_ORIGIN:-http://localhost:3000}
+      Cors__AllowedOrigins: ${COMPANION_WEB_ORIGIN:-}
+      Database__ApplyMigrationsOnStartup: "false"
+    volumes:
+      - type: bind
+        source: ${COMPANION_API_SECRETS_FILE:-../../secrets/deployment-api.json}
+        target: /app/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:${COMPANION_API_PORT:-8080}:8080"

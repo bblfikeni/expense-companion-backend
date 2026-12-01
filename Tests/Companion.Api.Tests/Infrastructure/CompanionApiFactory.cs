@@ -44,7 +44,7 @@ public sealed class CompanionApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Auth:Otps:MaxAttempts", "5");
         builder.UseSetting("Auth:Otps:ResendCooldownInSeconds", "60");
         builder.UseSetting("RabbitMq:ConnectionString", "host=localhost;virtualHost=/;username=test;password=test");
-        builder.UseSetting("Cors:AllowedOrigin", "http://localhost:5173");
+        builder.UseSetting("Cors:AllowedOrigins", "http://localhost:5173");
         builder.ConfigureTestServices(services =>
         {
             if (_disableOutboxPublisher)

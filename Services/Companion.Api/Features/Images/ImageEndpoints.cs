@@ -22,7 +22,7 @@ public static class ImageEndpoints
         if (cacheMaxAge < 0)
             throw new InvalidOperationException("Images:CacheMaxAgeSeconds must be non-negative.");
 
-        app.MapGet("/api/images", async (Guid? before, int? limit, HttpContext context, IImageStore store, CancellationToken ct) =>
+        app.MapGet("/api/images", async (Guid? before, int? limit, Guid? workspaceId, HttpContext context, IImageStore store, CancellationToken ct) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             var pageSize = limit ?? 12;
@@ -31,7 +31,7 @@ public static class ImageEndpoints
             if (!Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var profileId))
                 return Results.Unauthorized();
 
-            var result = await store.ListUploadedAsync(profileId, before, pageSize + 1, ct);
+            var result = await store.ListUploadedAsync(profileId, before, pageSize + 1, ct, workspaceId);
             if (result.Status != ImageStoreStatus.Success) return Error(result.Status);
 
             var images = result.Value!;

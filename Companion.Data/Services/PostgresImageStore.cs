@@ -23,7 +23,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var expense = await LockExpense(db, profileId, expenseId, cancellationToken);
             if (expense == null) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.NotFound);
-            if (!Editable(expense)) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidStatus);
+            if (!Editable(expense) && expense.Status != "Recorded") return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidStatus);
             var existing = await MetadataQuery(db.ExpenseImages.AsNoTracking().Where(i => i.ExpenseId == expense.Id && i.Sha256 == hash)).SingleOrDefaultAsync(cancellationToken);
             if (existing != null)
             {
@@ -38,6 +38,8 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             var images = await db.ExpenseImages.Where(i => i.ExpenseId == expense.Id).OrderBy(i => i.PageNo).ToListAsync(cancellationToken);
             if (images.Count >= MaxImages) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.LimitReached);
             var page = pageNo ?? images.Count + 1;
+            if (expense.Status == "Recorded" && page != images.Count + 1)
+                return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidPage);
             if (page < 1 || page > images.Count + 1) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidPage);
             foreach (var item in images.Where(i => i.PageNo >= page)) item.PageNo++;
             var uploaderId = await db.Users.Where(p => p.PublicId == profileId).Select(p => p.Id).SingleAsync(cancellationToken);
@@ -57,7 +59,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
                 Blob = new ExpenseImageBlob { Content = content }
             };
             db.ExpenseImages.Add(image);
-            expense.Status = "Uploaded";
+            if (expense.Status != "Recorded") expense.Status = "Uploaded";
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.Success, Metadata(image, profileId));
@@ -101,10 +103,12 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
     }
 
     public async Task<ImageStoreResult<IReadOnlyList<UploadedImageMetadata>>> ListUploadedAsync(
-        Guid profileId, Guid? before, int take, CancellationToken cancellationToken = default)
+        Guid profileId, Guid? before, int take, CancellationToken cancellationToken = default, Guid? workspaceId = null)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         var expenses = AuthorizedExpenses(db, profileId);
+        if (workspaceId is { } workspace)
+            expenses = expenses.Where(expense => expense.Workspace.PublicId == workspace);
         var images = db.ExpenseImages.AsNoTracking()
             .Where(i => i.UploadedByProfile.PublicId == profileId && expenses.Any(e => e.Id == i.ExpenseId));
         if (before.HasValue)

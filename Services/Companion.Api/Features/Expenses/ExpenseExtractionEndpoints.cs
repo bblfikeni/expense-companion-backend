@@ -31,7 +31,7 @@ public static class ExpenseExtractionEndpoints
                 .Select(extraction => new ExpenseExtractionResponse(
                     expense.PublicId,
                     expense.Status,
-                    extraction.Status,
+                    expense.Status == "Recorded" ? "Reviewed" : extraction.Status,
                     extraction.Vendor,
                     extraction.ExpenseDate,
                     extraction.TotalAmountCents,
@@ -45,12 +45,13 @@ public static class ExpenseExtractionEndpoints
                     extraction.VatAmountConfidence,
                     extraction.VatNumberConfidence,
                     extraction.DocumentValidityConfidence,
-                    extraction.ReviewRequired,
+                    expense.Status != "Recorded" && extraction.ReviewRequired,
                     extraction.CompletedAt))
                 .FirstOrDefaultAsync(ct);
 
             return Results.Ok(result ?? new ExpenseExtractionResponse(
-                expense.PublicId, expense.Status, "Pending", null, null, null, null, null, null, null,
+                expense.PublicId, expense.Status, expense.Status == "Recorded" ? "NotRequested" : "Pending",
+                null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null));
         })
         .WithName("GetExpenseExtraction")

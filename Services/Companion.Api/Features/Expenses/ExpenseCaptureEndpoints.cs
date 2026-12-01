@@ -48,7 +48,9 @@ public static class ExpenseCaptureEndpoints
             var workspaceIds = await db.WorkspaceMemberships.FromSqlInterpolated($"""
                 SELECT m.* FROM workspace_memberships m
                 JOIN profiles p ON p.id = m.profile_id
+                JOIN workspaces w ON w.id = m.workspace_id
                 WHERE p.public_id = {profileId}
+                  AND ({request.WorkspaceId}::uuid IS NULL OR w.public_id = {request.WorkspaceId})
                 FOR SHARE OF m
                 """)
                 .Select(m => m.WorkspaceId)
@@ -57,7 +59,7 @@ public static class ExpenseCaptureEndpoints
             if (workspaceIds.Count != 1)
             {
                 await transaction.RollbackAsync(ct);
-                return Results.Problem(statusCode: 409, title: "A single workspace membership is required to start a receipt.");
+                return Results.Problem(statusCode: 409, title: "Select a workspace you can access to start a receipt.");
             }
 
             var existing = await db.Expenses.AsNoTracking()

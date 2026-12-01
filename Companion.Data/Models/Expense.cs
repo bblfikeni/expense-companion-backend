@@ -8,4 +8,13 @@ public class Expense
     public Workspace Workspace { get; set; } = null!;
     public string Status { get; set; } = "None";
     public Guid? CaptureRequestId { get; set; }
+    public DateOnly? ExpenseDate { get; set; }
+    public string? SupplierName { get; set; }
+    public string? SupplierVatNumber { get; set; }
+    public string? InvoiceReference { get; set; }
+    public string? DocumentType { get; set; }
+    public long? TotalAmountCents { get; set; }
+    public long? VatAmountCents { get; set; }
+    public string? CategoryCode { get; set; }
+    public string? Notes { get; set; }
 }

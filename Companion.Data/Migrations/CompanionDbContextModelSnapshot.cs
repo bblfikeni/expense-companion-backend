@@ -22,6 +22,94 @@ namespace Companion.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Companion.Data.Models.BillingCheckout", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AmountCents")
+                        .HasColumnType("integer")
+                        .HasColumnName("amount_cents");
+
+                    b.Property<bool>("Cancelled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("cancelled");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("PaidThrough")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("paid_through");
+
+                    b.Property<string>("Plan")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("plan");
+
+                    b.Property<int>("ProfileId")
+                        .HasColumnType("integer")
+                        .HasColumnName("profile_id");
+
+                    b.Property<DateTimeOffset?>("ReconciledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reconciled_at");
+
+                    b.Property<Guid?>("ReconciledBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reconciled_by");
+
+                    b.Property<string>("ReconciliationReference")
+                        .HasColumnType("text")
+                        .HasColumnName("reconciliation_reference");
+
+                    b.Property<bool>("Sandbox")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sandbox");
+
+                    b.Property<string>("SubscriptionDigest")
+                        .HasColumnType("text")
+                        .HasColumnName("subscription_digest");
+
+                    b.HasKey("Id")
+                        .HasName("pk_billing_checkouts");
+
+                    b.HasIndex("ProfileId", "Sandbox")
+                        .HasDatabaseName("ix_billing_checkouts_profile_id_sandbox");
+
+                    b.ToTable("billing_checkouts", (string)null);
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BillingPayment", b =>
+                {
+                    b.Property<bool>("Sandbox")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sandbox");
+
+                    b.Property<string>("ProviderPaymentId")
+                        .HasColumnType("text")
+                        .HasColumnName("provider_payment_id");
+
+                    b.Property<Guid>("CheckoutId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("checkout_id");
+
+                    b.Property<DateTimeOffset>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("confirmed_at");
+
+                    b.HasKey("Sandbox", "ProviderPaymentId")
+                        .HasName("pk_billing_payments");
+
+                    b.HasIndex("CheckoutId")
+                        .HasDatabaseName("ix_billing_payments_checkout_id");
+
+                    b.ToTable("billing_payments", (string)null);
+                });
+
             modelBuilder.Entity("Companion.Data.Models.Expense", b =>
                 {
                     b.Property<int>("Id")
@@ -35,6 +123,26 @@ namespace Companion.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("capture_request_id");
 
+                    b.Property<string>("CategoryCode")
+                        .HasColumnType("text")
+                        .HasColumnName("category_code");
+
+                    b.Property<string>("DocumentType")
+                        .HasColumnType("text")
+                        .HasColumnName("document_type");
+
+                    b.Property<DateOnly?>("ExpenseDate")
+                        .HasColumnType("date")
+                        .HasColumnName("expense_date");
+
+                    b.Property<string>("InvoiceReference")
+                        .HasColumnType("text")
+                        .HasColumnName("invoice_reference");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text")
+                        .HasColumnName("notes");
+
                     b.Property<Guid>("PublicId")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
@@ -46,6 +154,22 @@ namespace Companion.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("status");
+
+                    b.Property<string>("SupplierName")
+                        .HasColumnType("text")
+                        .HasColumnName("supplier_name");
+
+                    b.Property<string>("SupplierVatNumber")
+                        .HasColumnType("text")
+                        .HasColumnName("supplier_vat_number");
+
+                    b.Property<long?>("TotalAmountCents")
+                        .HasColumnType("bigint")
+                        .HasColumnName("total_amount_cents");
+
+                    b.Property<long?>("VatAmountCents")
+                        .HasColumnType("bigint")
+                        .HasColumnName("vat_amount_cents");
 
                     b.Property<int>("WorkspaceId")
                         .HasColumnType("integer")
@@ -528,6 +652,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("phone_number_confirmed");
 
+                    b.Property<DateTimeOffset?>("PhoneNumberVerifiedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("phone_number_verified_at");
+
                     b.Property<DateTimeOffset>("PopiaConsentDate")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("popia_consent_date");
@@ -571,6 +699,68 @@ namespace Companion.Data.Migrations
                         .HasDatabaseName("ix_profiles_public_id");
 
                     b.ToTable("profiles", (string)null);
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.RefreshToken", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Consumed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("consumed");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<int>("ProfileId")
+                        .HasColumnType("integer")
+                        .HasColumnName("profile_id");
+
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("security_stamp");
+
+                    b.Property<Guid>("SessionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Token")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("varchar(256)")
+                        .HasColumnName("token");
+
+                    b.HasKey("Id")
+                        .HasName("pk_refresh_tokens");
+
+                    b.HasIndex("ProfileId")
+                        .HasDatabaseName("ix_refresh_tokens_profile_id");
+
+                    b.HasIndex("SessionId")
+                        .HasDatabaseName("ix_refresh_tokens_session_id");
+
+                    b.HasIndex("Token")
+                        .IsUnique()
+                        .HasDatabaseName("ix_refresh_tokens_token");
+
+                    b.ToTable("refresh_tokens", (string)null);
                 });
 
             modelBuilder.Entity("Companion.Data.Models.Role", b =>
@@ -625,6 +815,10 @@ namespace Companion.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("BusinessType")
+                        .HasColumnType("text")
+                        .HasColumnName("business_type");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -636,6 +830,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("public_id")
                         .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("VatNumber")
+                        .HasColumnType("text")
+                        .HasColumnName("vat_number");
 
                     b.HasKey("Id")
                         .HasName("pk_workspaces");
@@ -805,6 +1003,30 @@ namespace Companion.Data.Migrations
                     b.ToTable("profile_tokens", (string)null);
                 });
 
+            modelBuilder.Entity("Companion.Data.Models.BillingCheckout", b =>
+                {
+                    b.HasOne("Companion.Data.Models.Profile", "Profile")
+                        .WithMany()
+                        .HasForeignKey("ProfileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_billing_checkouts_users_profile_id");
+
+                    b.Navigation("Profile");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BillingPayment", b =>
+                {
+                    b.HasOne("Companion.Data.Models.BillingCheckout", "Checkout")
+                        .WithMany()
+                        .HasForeignKey("CheckoutId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_billing_payments_billing_checkouts_checkout_id");
+
+                    b.Navigation("Checkout");
+                });
+
             modelBuilder.Entity("Companion.Data.Models.Expense", b =>
                 {
                     b.HasOne("Companion.Data.Models.Workspace", "Workspace")
@@ -870,6 +1092,18 @@ namespace Companion.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_otp_codes_users_profile_id");
+
+                    b.Navigation("Profile");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.RefreshToken", b =>
+                {
+                    b.HasOne("Companion.Data.Models.Profile", "Profile")
+                        .WithMany()
+                        .HasForeignKey("ProfileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_refresh_tokens_users_profile_id");
 
                     b.Navigation("Profile");
                 });

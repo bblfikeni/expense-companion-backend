@@ -57,7 +57,7 @@ public sealed class ExtractionHostTests
     }
 
     [Fact]
-    public void RepositoryAppSettingsAndComposeKeepExtractionOffByDefault()
+    public void RepositoryDefaultsKeepExtractionOffAndExplicitAppDeploymentEnablesIt()
     {
         var root = FindRepository();
         var extractionSettings = Path.Combine(root, "Services", "Companion.Extraction", "appsettings.json");
@@ -73,6 +73,7 @@ public sealed class ExtractionHostTests
 
         var composeFiles = Directory.EnumerateFiles(root, "*compose*.y*ml").ToArray();
         Assert.Contains(Path.Combine(root, "docker-compose.yml"), composeFiles);
+        Assert.Contains(Path.Combine(root, "docker-compose.apps.yml"), composeFiles);
         foreach (var file in composeFiles)
         {
             var values = Regex.Matches(File.ReadAllText(file),
@@ -80,6 +81,8 @@ public sealed class ExtractionHostTests
                 .Select(match => match.Groups[1].Value.Trim().Trim('\'', '"'));
             if (Path.GetFileName(file) == "docker-compose.yml")
                 Assert.Equal("false", Assert.Single(values));
+            else if (Path.GetFileName(file) == "docker-compose.apps.yml")
+                Assert.Equal("true", Assert.Single(values));
             else
                 Assert.All(values, value => Assert.Equal("false", value));
         }

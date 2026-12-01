@@ -79,9 +79,6 @@ public sealed class AuthenticationService : IAuthenticationService
             if (!create.Succeeded)
                 return RegisterResult.Failed(email);
 
-            // Assign the platform-admin role so the new user gets permission claims in their JWT token.
-            await _users.AddToRoleAsync(profile, Role.PlatformAdmin);
-
             // Assign a default workspace to the new account
             await AssignDefaultWorkspaceAsync(profile, ct);
 
@@ -142,51 +139,30 @@ public sealed class AuthenticationService : IAuthenticationService
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
             return LoginResult.Failed;
 
-        var normalized = email.Trim().ToUpperInvariant();
-        var profile = await _db.Users
-            .Where(u => u.NormalizedEmail == normalized || u.PhoneNumber != null && u.PhoneNumber.Trim().ToUpperInvariant() == normalized || u.UserName != null && u.UserName.Trim().ToUpperInvariant() == normalized)
-            .AsNoTracking()
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (profile is null || profile.IsAnonymized)
+        var identifier = email.Trim();
+        var normalized = identifier.ToUpperInvariant();
+        var candidates = await _db.Users.AsNoTracking()
+            .Where(user => user.NormalizedEmail == normalized || user.NormalizedUserName == normalized ||
+                user.PhoneNumberConfirmed && user.PhoneNumber == identifier)
+            .Select(user => new { user.Id, user.Email })
+            .Take(2).ToListAsync(cancellationToken);
+        if (candidates.Count != 1)
             return LoginResult.Failed;
 
-        // Check if email is confirmed - if not, we still allow login but return verification-required
-        // The sign-in manager will handle the lockout logic
-        var signIn = await _signInManager.CheckPasswordSignInAsync(profile, password, lockoutOnFailure: true);
-        if (!signIn.Succeeded)
+        var account = candidates[0];
+        return await WithAccountTransactionAsync(NormalizeEmail(account.Email ?? identifier), async ct =>
         {
-            // Generic invalid-credential error - never reveal whether email exists
-            return LoginResult.Failed;
-        }
+            var profile = await _db.Users.SingleOrDefaultAsync(user => user.Id == account.Id, ct);
+            if (profile is not { IsAnonymized: false, PopiaConsentGiven: true, EmailConfirmed: true })
+                return LoginResult.Failed;
 
-        // If email is not confirmed, issue verification-required response instead of tokens
-        if (!profile.EmailConfirmed)
-        {
-            return LoginResult.VerificationRequired;
-        }
+            var signIn = await _signInManager.CheckPasswordSignInAsync(profile, password, lockoutOnFailure: true);
+            if (!signIn.Succeeded)
+                return LoginResult.Failed;
 
-        // Validate Turnstile token if configured
-        // Note: In a real implementation, the Turnstile token would be passed from the client
-        // For now, we skip Turnstile validation in the server-side login flow since the token
-        // is typically sent during the initial sign-in request from the client browser.
-        // The Turnstile check is primarily for registration and sensitive actions.
-
-        var token = await BuildTokenAsync(profile, cancellationToken);
-        return LoginResult.Authenticated(token, expiresInSeconds: 900);
-    }
-
-    public async Task<LoginResult> VerificationRequiredAsync(Guid profilePublicId, CancellationToken cancellationToken = default)
-    {
-        var profile = await _db.Users.FirstOrDefaultAsync(u => u.PublicId == profilePublicId, cancellationToken);
-        if (profile is null)
-            return LoginResult.Failed;
-
-        if (profile.EmailConfirmed)
-            return LoginResult.Authenticated(await BuildTokenAsync(profile, cancellationToken), expiresInSeconds: 900);
-
-        // Return verification-required result - the client should show the verification screen
-        return LoginResult.VerificationRequired;
+            await EnsureDefaultWorkspaceAsync(profile, ct);
+            return await CreateSessionAsync(profile, ct);
+        }, cancellationToken);
     }
 
     public async Task<LoginResult> GoogleLoginAsync(string idToken, bool popiaConsent, CancellationToken cancellationToken = default)
@@ -213,8 +189,8 @@ public sealed class AuthenticationService : IAuthenticationService
                 if (linkedProfile.IsAnonymized || !linkedProfile.PopiaConsentGiven)
                     return LoginResult.Failed;
 
-                var existingToken = await BuildTokenAsync(linkedProfile, ct);
-                return LoginResult.Authenticated(existingToken, expiresInSeconds: 900);
+                await EnsureDefaultWorkspaceAsync(linkedProfile, ct);
+                return await CreateSessionAsync(linkedProfile, ct);
             }
 
             var profile = await FindByEmailAsync(email, ct);
@@ -255,207 +231,8 @@ public sealed class AuthenticationService : IAuthenticationService
                 return LoginResult.Failed;
             }
 
-            var token = await BuildTokenAsync(profile, ct);
-            // Assign a default workspace to the new account
             await AssignDefaultWorkspaceAsync(profile, ct);
-            return LoginResult.Authenticated(token, expiresInSeconds: 900, isNewUser: true);
-        }, cancellationToken);
-    }
-
-    public async Task<LoginResult> MicrosoftLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-            return LoginResult.Failed;
-
-        // Validate the Microsoft ID token - for now we'll decode the basic claims
-        // In a full implementation, you would use the Microsoft Graph SDK or validate
-        // the token against Microsoft's public keys
-        var claims = new Dictionary<string, string>();
-
-        try
-        {
-            // Basic JWT validation - split by dots and decode the payload
-            var parts = token.Split('.');
-            if (parts.Length != 3)
-                return LoginResult.Failed;
-
-            // Decode the payload (second part)
-            var payload = parts[1];
-            // Handle URL-safe base64
-            var padded = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
-            var decoded = System.Text.Encoding.UTF8.GetString(
-                System.Convert.FromBase64String(padded.Replace('-', '+').Replace('/', '_')));
-
-            var payloadJson = System.Text.Json.JsonDocument.Parse(decoded);
-            if (payloadJson.RootElement.TryGetProperty("sub", out var subElem))
-                claims["sub"] = subElem.GetString() ?? string.Empty;
-            if (payloadJson.RootElement.TryGetProperty("preferred_username", out var upnElem))
-                claims["preferred_username"] = upnElem.GetString() ?? string.Empty;
-            if (payloadJson.RootElement.TryGetProperty("email", out var emailElem))
-                claims["email"] = emailElem.GetString() ?? string.Empty;
-            if (payloadJson.RootElement.TryGetProperty("email_verified", out var verifiedElem))
-                claims["email_verified"] = verifiedElem.GetBoolean().ToString();
-        }
-        catch
-        {
-            return LoginResult.Failed;
-        }
-
-        var email = claims.TryGetValue("email", out var emailVal) ? NormalizeEmail(emailVal) : string.Empty;
-        if (string.IsNullOrEmpty(email))
-            return LoginResult.Failed;
-
-        return await WithAccountTransactionAsync(email, async ct =>
-        {
-            var linkedProfile = await _users.FindByLoginAsync("Microsoft", claims["sub"]);
-            if (linkedProfile is not null)
-            {
-                if (linkedProfile.IsAnonymized || !linkedProfile.PopiaConsentGiven)
-                    return LoginResult.Failed;
-
-                var existingToken = await BuildTokenAsync(linkedProfile, ct);
-                return LoginResult.Authenticated(existingToken, expiresInSeconds: 900);
-            }
-
-            var profile = await FindByEmailAsync(email, ct);
-            // An email match is not authorization to attach another credential.
-            if (profile is not null)
-                return LoginResult.Failed;
-
-            if (!popiaConsent)
-                return LoginResult.ConsentMissing;
-
-            var fullName = claims.TryGetValue("preferred_username", out var nameVal) ? nameVal : string.Empty;
-            if (string.IsNullOrWhiteSpace(fullName))
-            {
-                // Try to get name from email prefix
-                fullName = email.Split('@', 2)[0];
-            }
-            if (fullName.Length > 255)
-                fullName = fullName[..255];
-
-            profile = new Profile
-            {
-                UserName = email,
-                Email = email,
-                FullName = fullName,
-                EmailConfirmed = true,
-                PopiaConsentGiven = true,
-                PopiaConsentDate = _clock.GetUtcNow(),
-            };
-            var createResult = await _users.CreateAsync(profile);
-            if (!createResult.Succeeded)
-                return LoginResult.Failed;
-
-            var addLoginResult = await _users.AddLoginAsync(
-                profile,
-                new UserLoginInfo("Microsoft", claims["sub"], "Microsoft"));
-            if (!addLoginResult.Succeeded)
-            {
-                await _users.DeleteAsync(profile);
-                return LoginResult.Failed;
-            }
-
-            var tokenResult = await BuildTokenAsync(profile, ct);
-            // Assign a default workspace to the new account
-            await AssignDefaultWorkspaceAsync(profile, ct);
-            return LoginResult.Authenticated(tokenResult, expiresInSeconds: 900, isNewUser: true);
-        }, cancellationToken);
-    }
-
-    public async Task<LoginResult> LinkedInLoginAsync(string token, bool popiaConsent, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-            return LoginResult.Failed;
-
-        // Validate the LinkedIn ID token
-        // LinkedIn uses JWT tokens with claims like sub, email, verified, name, etc.
-        var claims = new Dictionary<string, string>();
-
-        try
-        {
-            var parts = token.Split('.');
-            if (parts.Length != 3)
-                return LoginResult.Failed;
-
-            var payload = parts[1];
-            var padded = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
-            var decoded = System.Text.Encoding.UTF8.GetString(
-                System.Convert.FromBase64String(padded.Replace('-', '+').Replace('/', '_')));
-
-            var payloadJson = System.Text.Json.JsonDocument.Parse(decoded);
-            if (payloadJson.RootElement.TryGetProperty("sub", out var subElem))
-                claims["sub"] = subElem.GetString() ?? string.Empty;
-            if (payloadJson.RootElement.TryGetProperty("email", out var emailElem))
-                claims["email"] = emailElem.GetString() ?? string.Empty;
-            if (payloadJson.RootElement.TryGetProperty("verified", out var verifiedElem))
-                claims["verified"] = verifiedElem.GetBoolean().ToString();
-            if (payloadJson.RootElement.TryGetProperty("name", out var nameElem))
-                claims["name"] = nameElem.GetString() ?? string.Empty;
-        }
-        catch
-        {
-            return LoginResult.Failed;
-        }
-
-        var email = claims.TryGetValue("email", out var emailVal) ? NormalizeEmail(emailVal) : string.Empty;
-        if (string.IsNullOrEmpty(email))
-            return LoginResult.Failed;
-
-        return await WithAccountTransactionAsync(email, async ct =>
-        {
-            var linkedProfile = await _users.FindByLoginAsync("LinkedIn", claims["sub"]);
-            if (linkedProfile is not null)
-            {
-                if (linkedProfile.IsAnonymized || !linkedProfile.PopiaConsentGiven)
-                    return LoginResult.Failed;
-
-                var existingToken = await BuildTokenAsync(linkedProfile, ct);
-                return LoginResult.Authenticated(existingToken, expiresInSeconds: 900);
-            }
-
-            var profile = await FindByEmailAsync(email, ct);
-            // An email match is not authorization to attach another credential.
-            if (profile is not null)
-                return LoginResult.Failed;
-
-            if (!popiaConsent)
-                return LoginResult.ConsentMissing;
-
-            var fullName = claims.TryGetValue("name", out var nameVal) ? nameVal : string.Empty;
-            if (string.IsNullOrWhiteSpace(fullName))
-            {
-                fullName = email.Split('@', 2)[0];
-            }
-            if (fullName.Length > 255)
-                fullName = fullName[..255];
-
-            profile = new Profile
-            {
-                UserName = email,
-                Email = email,
-                FullName = fullName,
-                EmailConfirmed = true,
-                PopiaConsentGiven = true,
-                PopiaConsentDate = _clock.GetUtcNow(),
-            };
-            var createResult = await _users.CreateAsync(profile);
-            if (!createResult.Succeeded)
-                return LoginResult.Failed;
-
-            var addLoginResult = await _users.AddLoginAsync(
-                profile,
-                new UserLoginInfo("LinkedIn", claims["sub"], "LinkedIn"));
-            if (!addLoginResult.Succeeded)
-            {
-                await _users.DeleteAsync(profile);
-                return LoginResult.Failed;
-            }
-
-            var tokenResult = await BuildTokenAsync(profile, ct);
-            // Assign a default workspace to the new account
-            await AssignDefaultWorkspaceAsync(profile, ct);
-            return LoginResult.Authenticated(tokenResult, expiresInSeconds: 900, isNewUser: true);
+            return await CreateSessionAsync(profile, ct, isNewUser: true);
         }, cancellationToken);
     }
 
@@ -607,10 +384,16 @@ public sealed class AuthenticationService : IAuthenticationService
     private async Task AssignDefaultWorkspaceAsync(Profile profile, CancellationToken cancellationToken = default)
     {
         var workspaceName = profile.FullName?.Trim() ?? "User";
-        var workspace = new Workspace { PublicId = Guid.NewGuid(), Name = $"{workspaceName}-Workspace" };
+        var workspace = new Workspace { PublicId = Guid.NewGuid(), Name = workspaceName };
         _db.Workspaces.Add(workspace);
         _db.WorkspaceMemberships.Add(new WorkspaceMembership { Workspace = workspace, Profile = profile });
         await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task EnsureDefaultWorkspaceAsync(Profile profile, CancellationToken ct)
+    {
+        if (!await _db.WorkspaceMemberships.AnyAsync(member => member.ProfileId == profile.Id, ct))
+            await AssignDefaultWorkspaceAsync(profile, ct);
     }
 
     private async Task<string> BuildTokenAsync(Profile profile, CancellationToken cancellationToken)
@@ -624,6 +407,13 @@ public sealed class AuthenticationService : IAuthenticationService
             new(ClaimTypes.NameIdentifier, subject),
             new(ClaimTypes.Name, profile.NormalizedEmail ?? profile.Email ?? string.Empty),
         };
+
+        if (profile.EmailConfirmed && profile.PopiaConsentGiven &&
+            await _db.WorkspaceMemberships.AnyAsync(member => member.ProfileId == profile.Id, cancellationToken))
+        {
+            claims.Add(new Claim(Role.PermissionClaimType, "images:read"));
+            claims.Add(new Claim(Role.PermissionClaimType, "images:write"));
+        }
 
         foreach (var roleName in roleNames)
         {
@@ -658,120 +448,79 @@ public sealed class AuthenticationService : IAuthenticationService
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
-    /// <summary>
-    /// Assigns a default workspace to existing profiles that don't have one.
-    /// Used for backfilling workspace memberships for existing accounts.
-    /// </summary>
-    public async Task BackfillWorkspaceMembershipsAsync(CancellationToken cancellationToken = default)
+    public async Task<LoginResult> RenewSessionAsync(string value, CancellationToken ct)
     {
-        var profiles = await _db.Users.ToListAsync(cancellationToken);
-        foreach (var profile in profiles)
+        if (value.Length != 64) return LoginResult.Failed;
+        var hash = HashSessionToken(value);
+        return await _db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            // Check if profile already has a workspace membership
-            var hasMembership = await _db.WorkspaceMemberships
-                .AnyAsync(m => m.ProfileId == profile.Id, cancellationToken);
-            if (hasMembership) continue;
+            _db.ChangeTracker.Clear();
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+            var now = _clock.GetUtcNow();
+            var session = await _db.RefreshTokens.Include(token => token.Profile)
+                .FirstOrDefaultAsync(token => token.Token == hash && !token.Consumed && token.ExpiresAt > now, ct);
+            if (session?.Profile is not { EmailConfirmed: true, IsAnonymized: false, PopiaConsentGiven: true } profile ||
+                session.SecurityStamp != profile.SecurityStamp)
+                return LoginResult.Failed;
 
-            // Assign a default workspace
-            var workspaceName = $"{profile.FullName?.Trim() ?? "User"}-Workspace";
-            var workspace = new Workspace { PublicId = Guid.NewGuid(), Name = workspaceName };
-            _db.Workspaces.Add(workspace);
-            _db.WorkspaceMemberships.Add(new WorkspaceMembership { Workspace = workspace, Profile = profile });
-        }
-        await _db.SaveChangesAsync(cancellationToken);
+            await LockSessionAsync(session.SessionId, ct);
+            now = _clock.GetUtcNow();
+            var consumed = await _db.RefreshTokens
+                .Where(token => token.Id == session.Id && !token.Consumed && token.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.Consumed, true)
+                    .SetProperty(token => token.ConsumedAt, now), ct);
+            if (consumed != 1) return LoginResult.Failed;
+            var result = await CreateSessionAsync(profile, ct, expiresAt: session.ExpiresAt, sessionId: session.SessionId);
+            await transaction.CommitAsync(ct);
+            return result;
+        });
     }
 
-    /// <summary>
-    /// Generates a new refresh token for the user and invalidates any previous tokens.
-    /// </summary>
-    public async Task<RefreshTokenResult> GenerateRefreshTokenAsync(Guid profilePublicId, CancellationToken cancellationToken = default)
+    public async Task RevokeSessionAsync(string value, CancellationToken ct)
     {
-        var profile = await _db.Users.FirstOrDefaultAsync(u => u.PublicId == profilePublicId, cancellationToken);
-        if (profile is null)
-            return RefreshTokenResult.NotFound;
+        if (value.Length != 64) return;
+        var hash = HashSessionToken(value);
+        await _db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+            var sessionId = await _db.RefreshTokens.Where(token => token.Token == hash)
+                .Select(token => (Guid?)token.SessionId).SingleOrDefaultAsync(ct);
+            if (sessionId is not { } id) return;
 
-        // Invalidate all existing refresh tokens for this user
-        var existingTokens = _db.RefreshTokens.Where(r => r.ProfileId == profile.Id);
-        _db.RefreshTokens.RemoveRange(existingTokens);
+            await LockSessionAsync(id, ct);
+            var now = _clock.GetUtcNow();
+            await _db.RefreshTokens.Where(token => token.SessionId == id && !token.Consumed)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(token => token.Consumed, true)
+                    .SetProperty(token => token.ConsumedAt, now), ct);
+            await transaction.CommitAsync(ct);
+        });
+    }
 
-        // Generate a new secure random token (64 bytes = 512 bits)
-        var tokenBytes = new byte[64];
-        using var rng = System.Security.Cryptography.RandomNumberGenerator.Create();
-        rng.GetBytes(tokenBytes);
-        var tokenValue = Convert.ToBase64String(tokenBytes);
-
+    private async Task<LoginResult> CreateSessionAsync(
+        Profile profile, CancellationToken ct, bool isNewUser = false, DateTimeOffset? expiresAt = null, Guid? sessionId = null)
+    {
+        var accessToken = await BuildTokenAsync(profile, ct);
         var now = _clock.GetUtcNow();
-        var refreshToken = new RefreshToken
+        await _db.RefreshTokens.Where(session => session.ProfileId == profile.Id && session.ExpiresAt <= now)
+            .ExecuteDeleteAsync(ct);
+        var value = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var end = expiresAt ?? now.AddDays(30);
+        _db.RefreshTokens.Add(new RefreshToken
         {
             ProfileId = profile.Id,
-            Token = tokenValue,
+            SessionId = sessionId ?? Guid.NewGuid(),
+            Token = HashSessionToken(value),
+            SecurityStamp = profile.SecurityStamp!,
             CreatedAt = now,
-            ExpiresAt = now.AddDays(30), // 30-day refresh token expiry
-            Consumed = false
-        };
-
-        _db.RefreshTokens.Add(refreshToken);
-        await _db.SaveChangesAsync(cancellationToken);
-
-        return RefreshTokenResult.Created(tokenValue, (int)refreshToken.ExpiresAt.Subtract(now).TotalSeconds);
+            ExpiresAt = end,
+        });
+        await _db.SaveChangesAsync(ct);
+        return LoginResult.Authenticated(accessToken, 900, value, end, isNewUser);
     }
 
-    /// <summary>
-    /// Rotates a refresh token - invalidates the used token and issues a new one.
-    /// </summary>
-    public async Task<RefreshTokenResult> RotateRefreshTokenAsync(string tokenValue, CancellationToken cancellationToken = default)
-    {
-        var token = await _db.RefreshTokens.FirstOrDefaultAsync(r => r.Token == tokenValue && !r.Consumed, cancellationToken);
-        if (token is null)
-            return RefreshTokenResult.Invalid;
+    private static string HashSessionToken(string value) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
 
-        // Mark the current token as consumed
-        token.Consumed = true;
-        token.ConsumedAt = _clock.GetUtcNow();
-
-        // Generate a new refresh token
-        var profile = await _db.Users.FirstOrDefaultAsync(u => u.Id == token.ProfileId, cancellationToken);
-        if (profile is null)
-            return RefreshTokenResult.NotFound;
-
-        var tokenBytes = new byte[64];
-        using var rng = System.Security.Cryptography.RandomNumberGenerator.Create();
-        rng.GetBytes(tokenBytes);
-        var newTokenValue = Convert.ToBase64String(tokenBytes);
-
-        var now = _clock.GetUtcNow();
-        var newRefreshToken = new RefreshToken
-        {
-            ProfileId = profile.Id,
-            Token = newTokenValue,
-            CreatedAt = now,
-            ExpiresAt = now.AddDays(30),
-            Consumed = false
-        };
-
-        _db.RefreshTokens.Add(newRefreshToken);
-        await _db.SaveChangesAsync(cancellationToken);
-
-        return RefreshTokenResult.Created(newTokenValue, 2592000); // 30 days in seconds
-    }
-
-    /// <summary>
-    /// Validates a refresh token and returns the associated profile if valid.
-    /// </summary>
-    public async Task<RefreshTokenValidationResult> ValidateRefreshTokenAsync(string tokenValue, CancellationToken cancellationToken = default)
-    {
-        var token = await _db.RefreshTokens
-            .Where(r => r.Token == tokenValue && !r.Consumed && r.ExpiresAt > _clock.GetUtcNow())
-            .AsNoTracking()
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (token is null)
-            return RefreshTokenValidationResult.Invalid;
-
-        var profile = await _db.Users.FirstOrDefaultAsync(u => u.Id == token.ProfileId, cancellationToken);
-        if (profile is null || profile.IsAnonymized)
-            return RefreshTokenValidationResult.Invalid;
-
-        return RefreshTokenValidationResult.Valid(token.ProfileId, token.ExpiresAt);
-    }
+    private Task<int> LockSessionAsync(Guid sessionId, CancellationToken ct) =>
+        _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({sessionId.ToString("N")}, 1))", ct);
 }

@@ -141,6 +141,7 @@ public static class AuthenticationServiceCollectionExtensions
             options.AddPolicy("companion-web", policy =>
             {
                 policy.WithOrigins(corsOrigins.ToArray())
+                    .AllowCredentials()
                     .AllowAnyHeader()
                     .WithMethods("GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS")
                     .WithExposedHeaders("ETag", "Location");

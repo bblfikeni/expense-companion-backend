@@ -1,12 +1,7 @@
-using System.ComponentModel.DataAnnotations;
-
 namespace Companion.Data.Models;
 
 /// <summary>
-/// Persistent refresh token for session management.
-/// Each user can have multiple tokens, but only the most recent (by creation time)
-/// is considered valid. Older tokens are invalidated on every successful login
-/// and on token rotation during refresh.
+/// A persistent, single-use token for browser session renewal.
 /// </summary>
 public sealed class RefreshToken
 {
@@ -15,12 +10,14 @@ public sealed class RefreshToken
 
     /// <summary>Foreign key to the user profile.</summary>
     public int ProfileId { get; set; }
+    public Guid SessionId { get; set; }
 
     /// <summary>The user.</summary>
     public Profile? Profile { get; set; }
 
-    /// <summary>Server-generated random value (base64-encoded, 64 bytes = 512 bits).</summary>
+    /// <summary>SHA-256 digest of the random cookie value.</summary>
     public required string Token { get; set; }
+    public required string SecurityStamp { get; set; }
 
     /// <summary>When the token was created.</summary>
     public DateTimeOffset CreatedAt { get; set; }

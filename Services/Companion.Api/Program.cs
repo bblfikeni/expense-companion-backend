@@ -1,7 +1,9 @@
+using System.Net;
 using Companion.Configuration;
 using System.Security.Claims;
 using Companion.Api.Dtos;
 using Companion.Api.Features.Auth;
+using Companion.Api.Features.Billing;
 using Companion.Api.Features.Expenses;
 using Companion.Api.Features.Images;
 using Companion.Api.Options;
@@ -11,6 +13,7 @@ using Companion.Data.Models;
 using Companion.Messaging;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using Serilog.Events;
@@ -39,6 +42,27 @@ try
 #if !DEBUG
     builder.Configuration.AddEnvironmentSecrets(builder.Environment);
 #endif
+    var payfast = builder.Configuration.GetSection("Payfast").Get<PayfastOptions>() ?? new PayfastOptions();
+    payfast.Validate();
+    builder.Services.AddHttpClient(PayfastEndpoints.ConfirmationClient, client => client.Timeout = TimeSpan.FromSeconds(8))
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    var proxySettings = builder.Configuration.GetSection("ReverseProxy:TrustedProxies").Get<string[]>()
+        ?? builder.Configuration.GetSection("Payfast:TrustedProxies").Get<string[]>() ?? [];
+    var trustedProxies = new List<IPAddress>();
+    foreach (var address in proxySettings)
+    {
+        if (!IPAddress.TryParse(address, out var ip))
+            throw new InvalidOperationException("ReverseProxy:TrustedProxies must contain only exact proxy IP addresses.");
+        trustedProxies.Add(ip);
+    }
+    if (trustedProxies.Count > 0)
+        builder.Services.Configure<ForwardedHeadersOptions>(options =>
+        {
+            options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            options.KnownIPNetworks.Clear();
+            options.KnownProxies.Clear();
+            foreach (var ip in trustedProxies) options.KnownProxies.Add(ip);
+        });
 
     builder.Host.UseSerilog();
 
@@ -65,8 +89,8 @@ try
 
     builder.Services.AddAuthorization(options =>
     {
-        options.AddPolicy("images:read", policy => policy.RequireClaim(Role.PermissionClaimType, "platform:*"));
-        options.AddPolicy("images:write", policy => policy.RequireClaim(Role.PermissionClaimType, "platform:*"));
+        options.AddPolicy("images:read", policy => policy.RequireClaim(Role.PermissionClaimType, "images:read", Role.PlatformPermission));
+        options.AddPolicy("images:write", policy => policy.RequireClaim(Role.PermissionClaimType, "images:write", Role.PlatformPermission));
     });
     builder.Services.AddAuthRateLimiting();
 
@@ -87,6 +111,7 @@ try
     app.MapOpenApi();
     app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Companion.Api v1"));
 
+    if (trustedProxies.Count > 0) app.UseForwardedHeaders();
     app.UseExceptionHandler();
     app.UseCors("companion-web");
     app.UseRateLimiter();
@@ -97,8 +122,10 @@ try
     app.MapHealthChecks("/health");
 
     app.MapAuthEndpoints();
+    app.MapPayfastEndpoints(payfast);
     app.MapExpenseCaptureEndpoints();
     app.MapExpenseExtractionEndpoints();
+    app.MapWorkspaceExpenseEndpoints();
     app.MapImageEndpoints(builder.Configuration);
 
     app.MapGet("/api/profile",

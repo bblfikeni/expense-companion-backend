@@ -10,6 +10,7 @@ using Companion.Data.Extensions;
 using Companion.Data.Models;
 using Companion.Events;
 using Companion.Messaging;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,6 +49,109 @@ public sealed class AuthApiTests : IAsyncLifetime
     private static string RandomEmail() => $"user-{Guid.NewGuid():N}@example.com";
 
     [Fact]
+    public async Task BrowserSession_RenewsThroughHttpOnlyCookie_AndLogoutRevokesIt()
+    {
+        var email = RandomEmail();
+        await RegisterAsync(email);
+        await VerifyEmailAsync(email);
+        using var browser = _factory!.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+        });
+        browser.DefaultRequestHeaders.Add("X-Companion-Session", "1");
+        using var login = await browser.PostAsJsonAsync("/api/auth/login", new { email, password = "Str0ng-pass!" });
+        login.EnsureSuccessStatusCode();
+        var cookie = login.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("companion-session=", StringComparison.Ordinal));
+        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+        var body = await ReadJson<JsonElement>(login);
+        Assert.False(body.TryGetProperty("sessionToken", out _));
+        Assert.DoesNotContain(Role.PlatformPermission, ExtractJwtClaims(body.GetProperty("accessToken").GetString()!, Role.PermissionClaimType));
+
+        using var renewed = await browser.PostAsJsonAsync("/api/auth/session/renew", new { });
+        renewed.EnsureSuccessStatusCode();
+        var rotated = renewed.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("companion-session=", StringComparison.Ordinal));
+        Assert.NotEqual(cookie, rotated);
+        using var otherTab = _factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            HandleCookies = false,
+        });
+        otherTab.DefaultRequestHeaders.Add("X-Companion-Session", "1");
+        otherTab.DefaultRequestHeaders.Add("Cookie", cookie.Split(';')[0]);
+        using var logout = await otherTab.PostAsJsonAsync("/api/auth/session/logout", new { });
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        using var ended = await browser.PostAsJsonAsync("/api/auth/session/renew", new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, ended.StatusCode);
+    }
+
+    [Fact]
+    public async Task GoogleAccount_CanRecordManualAndReviewedExpenses_WithinItsWorkspace()
+    {
+        using var login = await PostJson("/api/auth/google", new { idToken = $"valid-google-token:{RandomEmail()}", popiaConsent = true });
+        login.EnsureSuccessStatusCode();
+        var token = (await ReadJson<JsonElement>(login)).GetProperty("accessToken").GetString();
+        _client!.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var workspace = (await _client.GetFromJsonAsync<JsonElement>("/api/workspaces"))[0].GetProperty("id").GetGuid();
+        using var updated = await _client.PutAsJsonAsync($"/api/workspaces/{workspace}",
+            new { name = "Test workshop", businessType = "PTY Ltd", vatNumber = "" });
+        updated.EnsureSuccessStatusCode();
+        Assert.Equal("Test workshop", (await ReadJson<JsonElement>(updated)).GetProperty("name").GetString());
+
+        var record = new { date = "2026-11-24", supplierName = "Test supplier", documentType = "tax_invoice",
+            totalAmountCents = 11500, vatAmountCents = 1500, categoryCode = "4005" };
+        var manualRequest = new { workspaceId = workspace, requestId = Guid.NewGuid(), record };
+        using var manual = await PostJson("/api/expenses/manual", manualRequest);
+        Assert.Equal(HttpStatusCode.Created, manual.StatusCode);
+        var manualId = (await ReadJson<JsonElement>(manual)).GetProperty("expenseId").GetGuid();
+        using var retry = await PostJson("/api/expenses/manual", manualRequest);
+        Assert.Equal(manualId, (await ReadJson<JsonElement>(retry)).GetProperty("expenseId").GetGuid());
+        var changed = record with { vatAmountCents = 725 };
+        using var changedRetry = await PostJson("/api/expenses/manual", manualRequest with { record = changed });
+        Assert.Equal(HttpStatusCode.Conflict, changedRetry.StatusCode);
+        var storedManual = await _client.GetFromJsonAsync<JsonElement>($"/api/expenses/{manualId}");
+        Assert.Equal(record.vatAmountCents, storedManual.GetProperty("vatAmountCents").GetInt32());
+
+        using var capture = await PostJson("/api/expenses", new { workspaceId = workspace, requestId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.Created, capture.StatusCode);
+        var capturedId = (await ReadJson<JsonElement>(capture)).GetProperty("expenseId").GetGuid();
+        using (var scope = _factory!.Server.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+            var expense = await db.Expenses.SingleAsync(item => item.PublicId == capturedId);
+            expense.Status = "Processing";
+            db.ExpenseExtractions.Add(new ExpenseExtraction
+            {
+                ExpenseId = expense.Id, ExpensePublicId = capturedId, Status = "NeedsReview",
+                ImageSetHash = new string('a', 64), StartedAt = DateTimeOffset.UtcNow, CompletedAt = DateTimeOffset.UtcNow,
+                Vendor = "Unreviewed OCR result", ReviewRequired = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var approved = await _client.PutAsJsonAsync($"/api/expenses/{capturedId}/review", record);
+        Assert.Equal(HttpStatusCode.NoContent, approved.StatusCode);
+        using var exactRetry = await _client.PutAsJsonAsync($"/api/expenses/{capturedId}/review", record);
+        Assert.Equal(HttpStatusCode.NoContent, exactRetry.StatusCode);
+        using var staleReview = await _client.PutAsJsonAsync($"/api/expenses/{capturedId}/review", changed);
+        Assert.Equal(HttpStatusCode.Conflict, staleReview.StatusCode);
+        var ledger = (await _client.GetFromJsonAsync<JsonElement>($"/api/expenses?workspaceId={workspace}")).GetProperty("items");
+        Assert.Equal(2, ledger.GetArrayLength());
+        var reviewed = await _client.GetFromJsonAsync<JsonElement>($"/api/expenses/{capturedId}");
+        Assert.Equal(record.supplierName, reviewed.GetProperty("supplierName").GetString());
+        Assert.Equal(record.vatAmountCents, reviewed.GetProperty("vatAmountCents").GetInt32());
+        var extraction = await _client.GetFromJsonAsync<JsonElement>($"/api/expenses/{capturedId}/extraction");
+        Assert.Equal("Reviewed", extraction.GetProperty("extractionStatus").GetString());
+
+        using var other = await PostJson("/api/auth/google", new { idToken = $"valid-google-token:{RandomEmail()}", popiaConsent = true });
+        other.EnsureSuccessStatusCode();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", (await ReadJson<JsonElement>(other)).GetProperty("accessToken").GetString());
+        using var forbidden = await _client.GetAsync($"/api/expenses?workspaceId={workspace}");
+        Assert.Equal(HttpStatusCode.NotFound, forbidden.StatusCode);
+    }
+
+    [Fact]
     public async Task ForgotPassword_TooManyAuthRequests_Returns429ProblemDetails()
     {
         for (var i = 0; i < 30; i++)
@@ -60,6 +164,37 @@ public sealed class AuthApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
         Assert.NotNull(rejected.Headers.RetryAfter?.Delta);
         Assert.Equal("application/problem+json", rejected.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task AuthRateLimiter_UsesClientAddressFromTrustedProxy_WhenPayfastIsDisabled()
+    {
+        using var factory = _factory!.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Payfast:Enabled", "false");
+            builder.UseSetting("ReverseProxy:TrustedProxies:0", "192.0.2.1");
+        });
+
+        async Task<int> Send(string clientAddress, string proxyAddress = "192.0.2.1")
+        {
+            var response = await factory.Server.SendAsync(context =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Parse(proxyAddress);
+                context.Request.Method = "POST";
+                context.Request.Path = "/api/auth/session/renew";
+                context.Request.Headers["X-Forwarded-For"] = clientAddress;
+            });
+            return response.Response.StatusCode;
+        }
+
+        for (var i = 0; i < 30; i++)
+        {
+            Assert.Equal(401, await Send("198.51.100.10"));
+            Assert.Equal(401, await Send("198.51.100.20", "192.0.2.2"));
+        }
+        Assert.Equal(429, await Send("198.51.100.10"));
+        Assert.Equal(401, await Send("198.51.100.11"));
+        Assert.Equal(429, await Send("198.51.100.21", "192.0.2.2"));
     }
 
     private async Task<HttpResponseMessage> PostJson(string path, object body)

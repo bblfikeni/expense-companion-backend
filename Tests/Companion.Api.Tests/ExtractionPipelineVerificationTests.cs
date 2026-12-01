@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Companion.Api.Tests.Infrastructure;
 using Companion.Data;
 using Companion.Data.Extensions;
@@ -78,27 +77,20 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
         }
     }
 
-    [Theory]
-    [InlineData("User_Manual")]
-    [InlineData("User_Override")]
-    public async Task UserOwnedValuesRemainUntouchedAndSuggestionsStayInExtraction(string entryOrigin)
+    [Fact]
+    public async Task UserOwnedValuesRemainUntouchedAndSuggestionsStayInExtraction()
     {
         using var host = CompanionHosts.Build(await postgres.CreateEmptyDatabaseAsync());
         await host.ApplyCompanionMigrationsAsync();
         var factory = host.Services.GetRequiredService<IDbContextFactory<CompanionDbContext>>();
         var expense = await SeedAsync(factory, "Processing", ImageBytes);
         await using var db = await factory.CreateDbContextAsync();
-        // This schema has no user-owned expense fields yet. Add them in this database
-        // only to prove the processor leaves such fields untouched when present.
-        await db.Database.ExecuteSqlRawAsync("""
-            ALTER TABLE expenses ADD COLUMN entry_origin text, ADD COLUMN vendor text,
-                ADD COLUMN expense_date text, ADD COLUMN total_amount_cents bigint, ADD COLUMN vat_amount_cents bigint
-            """);
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE expenses SET entry_origin = {entryOrigin}, vendor = 'Manual Demo Vendor',
-                expense_date = '2026-01-01', total_amount_cents = 5000, vat_amount_cents = 100
-            WHERE id = {expense.Id}
-            """);
+        var userFields = await db.Expenses.SingleAsync(item => item.Id == expense.Id);
+        userFields.SupplierName = "Manual Demo Vendor";
+        userFields.ExpenseDate = new DateOnly(2026, 1, 1);
+        userFields.TotalAmountCents = 5000;
+        userFields.VatAmountCents = 100;
+        await db.SaveChangesAsync();
 
         var ocr = new RecordingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions());
@@ -106,16 +98,11 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(Event(expense.PublicId), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
-        var original = await db.Database.SqlQuery<string>($"""
-            SELECT json_build_array(entry_origin, vendor, expense_date, total_amount_cents, vat_amount_cents)::text AS "Value"
-            FROM expenses WHERE id = {expense.Id}
-            """).SingleAsync();
-        using var values = JsonDocument.Parse(original);
-        Assert.Equal(entryOrigin, values.RootElement[0].GetString());
-        Assert.Equal("Manual Demo Vendor", values.RootElement[1].GetString());
-        Assert.Equal("2026-01-01", values.RootElement[2].GetString());
-        Assert.Equal(5000, values.RootElement[3].GetInt64());
-        Assert.Equal(100, values.RootElement[4].GetInt64());
+        await db.Entry(userFields).ReloadAsync();
+        Assert.Equal("Manual Demo Vendor", userFields.SupplierName);
+        Assert.Equal(new DateOnly(2026, 1, 1), userFields.ExpenseDate);
+        Assert.Equal(5000, userFields.TotalAmountCents);
+        Assert.Equal(100, userFields.VatAmountCents);
         var suggestion = await db.ExpenseExtractions.SingleAsync();
         Assert.Equal(Vendor, suggestion.Vendor);
         Assert.Equal("2026-01-02", suggestion.ExpenseDate);
