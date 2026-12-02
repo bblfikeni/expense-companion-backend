@@ -1,5 +1,6 @@
 """Run the root Makefile's scoped deployment, health and cleanup commands."""
 
+import ipaddress
 import json
 import os
 import re
@@ -96,6 +97,45 @@ def check_settings(service, config):
         missing.append("COMPANION_WEB_API_URL")
     if missing:
         raise OpsError(f"{service}: set {', '.join(missing)} in DEPLOY_ENV or the environment.")
+    if service == "web" and not is_valid_public_origin(config["build"]["args"].get("VITE_PUBLIC_ORIGIN", "")):
+        raise OpsError(
+            "web: set COMPANION_PUBLIC_ORIGIN to an absolute HTTPS origin without credentials, path, query or fragment."
+        )
+
+
+def is_valid_public_origin(value):
+    if not value or value != value.strip() or any(character.isspace() for character in value):
+        return False
+    try:
+        address = urlsplit(value)
+        if (
+            address.scheme != "https"
+            or not address.netloc
+            or address.username is not None
+            or address.password is not None
+            or address.path not in {"", "/"}
+            or address.query
+            or address.fragment
+            or "?" in value
+            or "#" in value
+        ):
+            return False
+        address.port
+        hostname = address.hostname
+        if not hostname or "%" in hostname or "\\" in hostname:
+            return False
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            labels = hostname.rstrip(".").split(".")
+            if not labels or all(label.isdecimal() for label in labels):
+                return False
+            ascii_labels = hostname.rstrip(".").encode("idna").decode("ascii").split(".")
+            if any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in ascii_labels):
+                return False
+    except (UnicodeError, ValueError):
+        return False
+    return True
 
 
 def check_health(compose, service, config, timeout, deadline=None):

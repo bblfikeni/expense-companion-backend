@@ -50,6 +50,9 @@ services:
         VITE_COMPANION_API_URL: ${COMPANION_WEB_API_URL:-}
         VITE_GOOGLE_CLIENT_ID: ${COMPANION_GOOGLE_CLIENT_ID:-}
         NEXT_PUBLIC_MOCK_MODE: "false"
+        VITE_PUBLIC_ORIGIN: ${COMPANION_PUBLIC_ORIGIN:-}
+    environment:
+      INDEXNOW_KEY: ${INDEXNOW_KEY:-}
     ports:
       - "127.0.0.1:${COMPANION_WEB_PORT:-3200}:3000"
     networks: [frontend]

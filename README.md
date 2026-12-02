@@ -181,6 +181,8 @@ containing `$`.
 | `COMPANION_API_SECRETS_FILE` | API | Production JSON configuration, default `secrets/deployment-api.json`. Use `{}` if all settings come from the environment. The API container's non-root user needs read access to the file. Compose mounts it read-only. |
 | `COMPANION_WEB_ORIGIN` | API | Exact browser-facing HTTPS web origin for CORS |
 | `COMPANION_WEB_API_URL` | Web | Browser-facing HTTPS API base URL, baked into the web build |
+| `COMPANION_PUBLIC_ORIGIN` | Web SEO | Required canonical HTTPS origin without a path; baked into the web build. Deployment and image builds reject a missing or invalid value. Rebuild when it changes. |
+| `INDEXNOW_KEY` | Web, optional | Runtime IndexNow key (8–128 ASCII letters, digits or hyphens); keep the actual value in the private environment file. |
 | `COMPANION_RESEND_API_KEY`, `COMPANION_RESEND_FROM` | Notification | Resend credential and verified sender |
 | `COMPANION_GOOGLE_CLIENT_ID` | API/Web, optional | Public Google OAuth client ID |
 | `COMPANION_API_PORT`, `COMPANION_WEB_PORT`, `COMPANION_REALTIME_PORT` | Respective services, optional | Loopback host ports, default `8080`, `3200`, `5102`. Container ports are `8080`, `3000`, `8080`. |
@@ -194,6 +196,11 @@ containing `$`.
 | `make health-apps` | Check the four default services. Use `make health-api` (or another service name) for a partial deployment. |
 | `make clean-apps CONFIRM=companion-shared` | Stop and remove all defined Companion app containers in the project, including opt-in services, with their container logs and writable layers |
 | `make clean-web CONFIRM=companion-shared` | Stop and remove only this project's web containers. Use the configured `PROJECT_NAME` as `CONFIRM`. |
+
+For public search indexing and proxy/CDN checks see `docs/seo-audit.md`. The web
+deployment uses the existing external frontend network; the build-time origin and
+runtime key are passed through `docker-compose.apps.yml`. Changing the origin
+requires rebuilding, while changing the key requires recreating the service.
 
 After Compose starts the selected containers, deployment waits for their health
 checks to pass. `DEPLOY_TIMEOUT` defaults to 60 seconds for this readiness phase.
