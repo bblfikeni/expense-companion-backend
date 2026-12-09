@@ -97,6 +97,38 @@ public sealed class ImageApiTests(PostgresFixture postgres) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AppendOnlyUploadRetriesTheSamePageAndCannotShiftExistingPages()
+    {
+        Authenticate(_ownerToken);
+
+        MultipartFormDataContent Page(byte[] bytes, string type, int number)
+        {
+            var form = Upload(bytes, type);
+            form.Add(new StringContent(number.ToString()), "pageNo");
+            form.Add(new StringContent("true"), "appendOnly");
+            return form;
+        }
+
+        using var first = Page(Png, "image/png", 1);
+        Assert.Equal(HttpStatusCode.Created, (await _client.PostAsync(Path, first)).StatusCode);
+        using var retry = Page(Png, "image/png", 1);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync(Path, retry)).StatusCode);
+        using var different = Page(Jpeg, "image/jpeg", 1);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.PostAsync(Path, different)).StatusCode);
+        using var duplicate = Page(Png, "image/png", 2);
+        var duplicateResponse = await _client.PostAsync(Path, duplicate);
+        Assert.Equal(HttpStatusCode.OK, duplicateResponse.StatusCode);
+        Assert.Equal(1, (await duplicateResponse.Content.ReadFromJsonAsync<ImageResponse>())!.PageNo);
+        using var replacement = Page(Jpeg, "image/jpeg", 2);
+        Assert.Equal(HttpStatusCode.Created, (await _client.PostAsync(Path, replacement)).StatusCode);
+
+        var images = await _client.GetFromJsonAsync<ImageResponse[]>(Path);
+        Assert.Collection(images!,
+            image => Assert.Equal((1, "image/png"), (image.PageNo, image.ContentType)),
+            image => Assert.Equal((2, "image/jpeg"), (image.PageNo, image.ContentType)));
+    }
+
+    [Fact]
     public async Task Lifecycle_EnforcesTenancy_AndConditionalGet()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync(Path)).StatusCode);
@@ -257,6 +289,32 @@ public sealed class ImageApiTests(PostgresFixture postgres) : IAsyncLifetime
         Assert.Equal(expenseId, message.ExpensePublicId);
         Assert.NotEqual(Guid.Empty, message.EventId);
         Assert.False(outbox.Payload.Contains("data", StringComparison.OrdinalIgnoreCase));
+
+        verifyDb.ExpenseExtractions.Add(new ExpenseExtraction
+        {
+            ExpenseId = expense.Id,
+            ExpensePublicId = expenseId,
+            Status = "NeedsReview",
+            ImageSetHash = new string('a', 64),
+            StartedAt = DateTimeOffset.UtcNow,
+            CompletedAt = DateTimeOffset.UtcNow,
+        });
+        await verifyDb.SaveChangesAsync();
+        using var reviewed = await _client.PutAsJsonAsync(capturePath + "/review", new
+        {
+            date = "2026-12-01",
+            supplierName = "Test supplier",
+            documentType = "tax_invoice",
+            totalAmountCents = 1000,
+            vatAmountCents = 0,
+            categoryCode = "4001",
+        });
+        Assert.Equal(HttpStatusCode.NoContent, reviewed.StatusCode);
+
+        using var replayed = await _client.PostAsync(capturePath + "/submit", null);
+        Assert.Equal(HttpStatusCode.OK, replayed.StatusCode);
+        Assert.Equal("Recorded", (await replayed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        Assert.Equal(1, await verifyDb.OutboxMessages.CountAsync());
     }
 
     [Fact]

@@ -131,6 +131,7 @@ public static class ImageEndpoints
             int? page = null;
             var seenLabel = false;
             var seenPage = false;
+            bool? appendOnly = null;
             MultipartSection? section;
             while ((section = await reader.ReadNextSectionAsync(ct)) != null)
             {
@@ -152,12 +153,19 @@ public static class ImageEndpoints
                     if (name == "label") { seenLabel = true; label = value; }
                     else { seenPage = true; if (!int.TryParse(value, out var number) || number < 1) return Results.Problem(statusCode: 400, title: "Invalid page number"); page = number; }
                 }
+                else if (!isFile && name == "appendOnly" && !appendOnly.HasValue)
+                {
+                    using var text = new StreamReader(section.Body);
+                    if (!bool.TryParse(await text.ReadToEndAsync(ct), out var value))
+                        return Results.Problem(statusCode: 400, title: "Invalid append-only value");
+                    appendOnly = value;
+                }
                 else return Results.Problem(statusCode: 400, title: "Expected one file and valid metadata");
             }
             if (content == null || content.Length == 0 || !ValidLabel(label)) return Results.Problem(statusCode: 400, title: "Invalid image or metadata");
             if (contentType is not ("image/jpeg" or "image/png" or "image/webp")) return Results.Problem(statusCode: 415, title: "Unsupported image type");
             if (!ImageHeader.TryIdentify(content, contentType, out var dimensions)) return Results.Problem(statusCode: 415, title: "Invalid image header");
-            var result = await store.SaveAsync(Profile(context.User), expenseId, contentType, content, dimensions.Width, dimensions.Height, label, page, ct);
+            var result = await store.SaveAsync(Profile(context.User), expenseId, contentType, content, dimensions.Width, dimensions.Height, label, page, ct, appendOnly: appendOnly == true);
             if (result.Status == ImageStoreStatus.AlreadyExists) return Results.Ok(ImageResponse.From(result.Value!));
             if (result.Status != ImageStoreStatus.Success) return Error(result.Status);
             return Results.Created($"/api/expenses/{expenseId}/images/{result.Value!.ImageId}/content", ImageResponse.From(result.Value));
@@ -192,6 +200,7 @@ public sealed class ImageUpload
     public IFormFile File { get; set; } = null!;
     public string? Label { get; set; }
     public int? PageNo { get; set; }
+    public bool? AppendOnly { get; set; }
 }
 
 public sealed class ImagePatch

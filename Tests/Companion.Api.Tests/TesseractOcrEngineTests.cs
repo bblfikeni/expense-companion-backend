@@ -20,8 +20,8 @@ public sealed class TesseractOcrEngineTests : IDisposable
             [ "$OMP_THREAD_LIMIT" = "1" ] || exit 9
             [ "$(cat)" = "synthetic input" ] || exit 10
             printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
-            printf '1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n'
             printf '5\t1\t1\t1\t1\t1\t20\t10\t40\t10\t95.5\tDemo\n'
+            printf '1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n'
             printf '5\t1\t1\t1\t1\t2\t64\t10\t20\t10\t84.5\tMarket\n'
             printf '5\t1\t2\t1\t1\t1\t20\t25\t60\t10\t60.0\tTotal\n'
             """);
@@ -38,6 +38,22 @@ public sealed class TesseractOcrEngineTests : IDisposable
         var box = word.BoundingBox;
         Assert.Equal(new RectangleF(0.1f, 0.1f, 0.2f, 0.1f),
             new RectangleF(Round(box.X), Round(box.Y), Round(box.Width), Round(box.Height)));
+    }
+
+    [UnixFact]
+    public async Task WaitsForTheExitCodeAfterTheChildClosesItsOutput()
+    {
+        using var engine = CreateEngine("""
+            cat >/dev/null
+            exec 1>&- 2>&-
+            sleep 0.1
+            exit 19
+            """);
+
+        var error = await Assert.ThrowsAsync<OcrProcessException>(() =>
+            engine.ExtractAsync([1]).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal("Tesseract exited with code 19.", error.Message);
     }
 
     [UnixFact]

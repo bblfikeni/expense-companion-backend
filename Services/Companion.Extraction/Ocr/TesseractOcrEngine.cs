@@ -73,7 +73,7 @@ public sealed class TesseractOcrEngine(
         {
             await completion.WaitAsync(cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             try
             {

@@ -10,7 +10,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
     public const int MaxImages = 10;
     public const int MaxBytes = 5 * 1024 * 1024;
 
-    public async Task<ImageStoreResult<ImageMetadata>> SaveAsync(Guid profileId, Guid expenseId, string contentType, byte[] content, int width, int height, string? label = null, int? pageNo = null, CancellationToken cancellationToken = default)
+    public async Task<ImageStoreResult<ImageMetadata>> SaveAsync(Guid profileId, Guid expenseId, string contentType, byte[] content, int width, int height, string? label = null, int? pageNo = null, CancellationToken cancellationToken = default, bool appendOnly = false)
     {
         Validate(contentType, content);
         ValidateMetadata(label, width, height);
@@ -38,7 +38,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             var images = await db.ExpenseImages.Where(i => i.ExpenseId == expense.Id).OrderBy(i => i.PageNo).ToListAsync(cancellationToken);
             if (images.Count >= MaxImages) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.LimitReached);
             var page = pageNo ?? images.Count + 1;
-            if (expense.Status == "Recorded" && page != images.Count + 1)
+            if ((appendOnly || expense.Status == "Recorded") && page != images.Count + 1)
                 return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidPage);
             if (page < 1 || page > images.Count + 1) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidPage);
             foreach (var item in images.Where(i => i.PageNo >= page)) item.PageNo++;

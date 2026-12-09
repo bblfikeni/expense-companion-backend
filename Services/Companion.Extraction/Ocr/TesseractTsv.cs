@@ -9,22 +9,33 @@ internal static class TesseractTsv
     {
         var pages = new Dictionary<int, Size>();
         var lines = new Dictionary<(int Page, int Block, int Paragraph, int Line), OcrResult.OcrLineResult>();
-        using var reader = new StringReader(tsv);
-        while (reader.ReadLine() is { } row)
+        // Collect page dimensions first so word rows can precede their page row.
+        using var pageReader = new StringReader(tsv);
+        while (pageReader.ReadLine() is { } row)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!row.StartsWith("1\t", StringComparison.Ordinal))
+                continue;
             var fields = row.Split('\t', 12);
             if (fields.Length != 12 || !TryInteger(fields[1], out var page) ||
                 !TryInteger(fields[8], out var width) || !TryInteger(fields[9], out var height))
                 continue;
-
-            if (fields[0] == "1" && width > 0 && height > 0)
+            if (width > 0 && height > 0)
                 pages[page] = new Size(width, height);
-
-            if (fields[0] != "5" || !pages.TryGetValue(page, out var size) ||
+        }
+        using var wordReader = new StringReader(tsv);
+        while (wordReader.ReadLine() is { } row)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!row.StartsWith("5\t", StringComparison.Ordinal))
+                continue;
+            var fields = row.Split('\t', 12);
+            if (fields.Length != 12 ||
+                !TryInteger(fields[1], out var page) || !pages.TryGetValue(page, out var size) ||
                 !TryInteger(fields[2], out var block) || !TryInteger(fields[3], out var paragraph) ||
                 !TryInteger(fields[4], out var lineNumber) || !TryInteger(fields[6], out var left) ||
                 !TryInteger(fields[7], out var top) ||
+                !TryInteger(fields[8], out var width) || !TryInteger(fields[9], out var height) ||
                 !double.TryParse(fields[10], NumberStyles.Float, CultureInfo.InvariantCulture, out var confidence) ||
                 !double.IsFinite(confidence) || confidence < 0 || string.IsNullOrWhiteSpace(fields[11]))
                 continue;

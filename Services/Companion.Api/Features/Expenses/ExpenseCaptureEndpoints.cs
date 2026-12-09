@@ -28,6 +28,7 @@ public static class ExpenseCaptureEndpoints
             .WithName("SubmitExpenseCapture")
             .RequireAuthorization("images:write")
             .Produces<ExpenseCaptureResponse>(202)
+            .Produces<ExpenseCaptureResponse>(200)
             .Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409);
     }
 
@@ -113,6 +114,12 @@ public static class ExpenseCaptureEndpoints
                 await transaction.CommitAsync(ct);
                 return SubmissionResult.AlreadySubmitted;
             }
+            if (expense.Status == "Recorded" && await db.ExpenseExtractions
+                .AnyAsync(item => item.ExpenseId == expense.Id, ct))
+            {
+                await transaction.CommitAsync(ct);
+                return SubmissionResult.AlreadyRecorded;
+            }
             if (expense.Status is not ("None" or "Uploaded"))
             {
                 await transaction.RollbackAsync(ct);
@@ -153,9 +160,10 @@ public static class ExpenseCaptureEndpoints
             SubmissionResult.NotFound => Results.Problem(statusCode: 404, title: "Expense not found"),
             SubmissionResult.Empty => Results.Problem(statusCode: 409, title: "Add at least one image before submitting."),
             SubmissionResult.InvalidStatus => Results.Problem(statusCode: 409, title: "This expense cannot be submitted."),
+            SubmissionResult.AlreadyRecorded => Results.Ok(new ExpenseCaptureResponse(expenseId, "Recorded")),
             _ => Results.Accepted($"/api/expenses/{expenseId}", new ExpenseCaptureResponse(expenseId, "Processing")),
         };
     }
 
-    private enum SubmissionResult { Queued, AlreadySubmitted, NotFound, Empty, InvalidStatus }
+    private enum SubmissionResult { Queued, AlreadySubmitted, AlreadyRecorded, NotFound, Empty, InvalidStatus }
 }
