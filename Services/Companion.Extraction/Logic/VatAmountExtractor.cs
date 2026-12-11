@@ -1,18 +1,29 @@
-using System.Text.RegularExpressions;
-
 namespace Companion.Extraction.Logic;
 
 public static class VatAmountExtractor
 {
-    public static long? Extract(string? text)
+    private const string PercentagePattern = @"(?:@[ \t]*)?" + NumericOcr.Digit + "{1,2}" +
+        @"(?:[.,]" + NumericOcr.Digit + @"{1,2})?[ \t]*%";
+    private const string LabelPattern =
+        @"(?:total[ \t]+(?:vat|btw)|output[ \t]+vat|tax(?:[ \t]+amount)?|(?:vat|btw)\b(?:[ \t]+(?:amount|bedrag))?)";
+    private const string VatAmountLabels = @"(?:" + PercentagePattern + @"[ \t]+" + LabelPattern +
+        "|" + LabelPattern + @"(?:[ \t]*" + PercentagePattern + ")?)";
+
+    public static long? Extract(string? text) => SelectAmount(text).Value;
+
+    internal static (string? Evidence, long? Value) Select(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        foreach (var line in text.Split('\n'))
-        {
-            var match = Regex.Match(line, @"^\s*(?:VAT|BTW)\b\s*(?:amount|bedrag)?\s*[:=]?\s*(R?\s*\d[\d ,.]*\d|R?\s*\d)\s*$",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (match.Success && AmountParser.Parse(match.Groups[1].Value.Trim()) is { } amount) return amount;
-        }
-        return null;
+        var amount = SelectAmount(text);
+        return (amount.Text, amount.Value);
+    }
+
+    internal static ReceiptSource<long?> SelectAmount(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return default;
+        var amount = ReceiptFieldSelector.Amounts(text, VatAmountLabels, separated: false).FirstOrDefault();
+        if (amount.Value.HasValue) return amount;
+        amount = ReceiptFieldSelector.SummaryVat(text);
+        if (amount.Value.HasValue) return amount;
+        return ReceiptFieldSelector.Amounts(text, VatAmountLabels, separated: true).FirstOrDefault();
     }
 }

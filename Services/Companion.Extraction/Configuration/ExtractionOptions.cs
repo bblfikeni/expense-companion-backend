@@ -1,4 +1,5 @@
 using System;
+using Companion.Extraction.Localization;
 
 namespace Companion.Extraction.Configuration;
 
@@ -57,6 +58,14 @@ public class ExtractionOptions
     /// </summary>
     public long VatToleranceCents { get; set; } = 5;
 
+    // UNVERIFIED against current SARS VAT guidance. These defaults preserve the existing extraction behavior.
+    public StandardVatRate[]? StandardVatRates { get; set; } = [new(null, 15m)];
+    internal const string DefaultTaxInvoiceWordingPattern = @"\b(tax\s*(?:invoice|inv\.?)|vat\s*invoice|belastingfaktuur)\b";
+    public string? TaxInvoiceWordingPattern { get; set; } = DefaultTaxInvoiceWordingPattern;
+    public string? NonTaxDocumentWordingPattern { get; set; } =
+        @"(?m)^[ \t]*(pro[ -]?forma|quote|quotation|estimate|kwotasie|prysopgawe|skatting)\b(?![ \t]+(?:ref\.?|reference|number|no\.?)\b)";
+    public DocClassifierOptions? DocumentClassification { get; set; }
+
     /// <summary>
     /// Overall confidence threshold for AutoQualify.
     /// Default: 0.85.
@@ -74,4 +83,9 @@ public class ExtractionOptions
     /// Default: 0.50.
     /// </summary>
     public double CriticalFieldMinimum { get; set; } = 0.50;
+}
+
+public sealed record StandardVatRate(DateOnly? EffectiveFrom, decimal Percent)
+{
+    public StandardVatRate() : this(null, 0m) { }
 }

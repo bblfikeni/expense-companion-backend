@@ -20,24 +20,21 @@ public sealed class TesseractOcrEngine(
         ArgumentNullException.ThrowIfNull(imageBytes);
         ArgumentOutOfRangeException.ThrowIfZero(imageBytes.Length);
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(_options.OcrTimeoutSeconds));
+        await _slots.WaitAsync(cancellationToken);
         try
         {
-            await _slots.WaitAsync(timeout.Token);
-            try
-            {
-                return await RunAsync(imageBytes, timeout.Token);
-            }
-            finally
-            {
-                _slots.Release();
-            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(_options.OcrTimeoutSeconds));
+            return await RunAsync(imageBytes, timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning("OCR timed out.");
             throw new OcrTimeout();
+        }
+        finally
+        {
+            _slots.Release();
         }
     }
 

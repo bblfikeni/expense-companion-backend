@@ -1,14 +1,73 @@
 name: sars-companion
 
-# Credentials come from environment variables — copy .env.example to .env first.
+x-app: &app
+  init: true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-worker: &worker
+  <<: *app
+  tmpfs:
+    - /run/companion-health:rw,nosuid,nodev,noexec,mode=1777,size=1m
+
+x-api-build: &api-build
+  context: .
+  dockerfile: Services/Companion.Api/Dockerfile
+
+x-extraction-build: &extraction-build
+  context: .
+  dockerfile: Services/Companion.Extraction/Dockerfile
+
+x-web-build: &web-build
+  context: ./web
+
+x-realtime: &realtime
+  <<: *app
+  build:
+    context: .
+    dockerfile: Services/Dockerfile
+    args:
+      SERVICE: Companion.Realtime
+  command: [Companion.Realtime.dll]
+  ports:
+    - "127.0.0.1:${COMPANION_REALTIME_PORT:-5102}:8080"
+
+x-reporting: &reporting
+  <<: *app
+  build:
+    context: .
+    dockerfile: Services/Dockerfile
+    args:
+      SERVICE: Companion.Reporting
+  command: [Companion.Reporting.dll]
+
+x-scheduler: &scheduler
+  <<: *app
+  build:
+    context: .
+    dockerfile: Services/Dockerfile
+    args:
+      SERVICE: Companion.Scheduler
+  command: [Companion.Scheduler.dll]
+
+x-notification-build: &notification-build
+  context: .
+  dockerfile: Services/Dockerfile
+  args:
+    SERVICE: Companion.Notification
 
 services:
   postgres:
+    profiles: [infra, app]
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is not set - copy .env.example to .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set - copy .env.example to .env}
-      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set - copy .env.example to .env}
+      POSTGRES_USER: ${POSTGRES_USER:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -20,10 +79,11 @@ services:
       retries: 10
 
   rabbitmq:
+    profiles: [infra, app]
     image: rabbitmq:4.0-management-alpine
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER is not set - copy .env.example to .env}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is not set - copy .env.example to .env}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-}
     ports:
       # Host ports are overridable so this stack can coexist with other local
       # RabbitMQ instances; the container ports stay fixed.
@@ -38,6 +98,7 @@ services:
       retries: 10
 
   seq:
+    profiles: [infra, app]
     image: datalust/seq:2026.1.17182
     environment:
       ACCEPT_EULA: "Y"
@@ -51,6 +112,7 @@ services:
       - seq-data:/datavolumes
 
   mailpit:
+    profiles: [infra, app]
     image: axllent/mailpit:latest
     environment:
       MP_SMTP_BIND_ADDRESS: 0.0.0.0:1025
@@ -63,42 +125,170 @@ services:
 
   api:
     profiles: [app]
-    build:
-      context: .
-      dockerfile: Services/Companion.Api/Dockerfile
+    build: *api-build
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
     environment:
+      ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
-      RabbitMq__ConnectionString: &local-rabbitmq "host=rabbitmq;username=${RABBITMQ_USER};password=${RABBITMQ_PASSWORD}"
+      RabbitMq__ConnectionString: &local-rabbitmq "host=rabbitmq;username=${RABBITMQ_USER:-};password=${RABBITMQ_PASSWORD:-}"
       Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
       Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
+      Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
+      Cors__AllowedOrigins: ${COMPANION_WEB_ORIGIN:-http://localhost:${COMPANION_WEB_PORT:-3200}}
     ports:
       - "127.0.0.1:${COMPANION_API_PORT:-8080}:8080"
+
+  web:
+    profiles: [app]
+    build:
+      <<: *web-build
+      args:
+        VITE_COMPANION_API_URL: ${COMPANION_WEB_API_URL:-http://localhost:${COMPANION_API_PORT:-8080}}
+        VITE_GOOGLE_CLIENT_ID: ${COMPANION_GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_MOCK_MODE: ${COMPANION_WEB_MOCK_MODE:-false}
+        VITE_PUBLIC_ORIGIN: ${COMPANION_PUBLIC_ORIGIN:-}
+    environment:
+      INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+    ports:
+      - "127.0.0.1:${COMPANION_WEB_PORT:-3200}:3000"
 
   extraction:
     profiles: [app]
     init: true
-    build:
-      context: .
-      dockerfile: Services/Companion.Extraction/Dockerfile
+    build: *extraction-build
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
     environment:
-      # Local testing only: set Extraction__Enabled to "true" in a separate
-      # Compose override after applying migrations and provisioning the extraction role.
-      Extraction__Enabled: "false"
+      # Enable after applying migrations and provisioning the extraction role.
+      Extraction__Enabled: ${COMPANION_EXTRACTION_ENABLED:-false}
       ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
       RabbitMq__ConnectionString: *local-rabbitmq
+
+  notification:
+    profiles: [app]
+    init: true
+    build: *notification-build
+    command: [Companion.Notification.dll]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RabbitMq__ConnectionString: *local-rabbitmq
+      Channels__Email__Enabled: ${COMPANION_NOTIFICATION_EMAIL_ENABLED:-false}
+      Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
+      Resend__From: ${COMPANION_RESEND_FROM:-}
+
+  realtime:
+    <<: *realtime
+    profiles: [app]
+
+  reporting:
+    <<: *reporting
+    profiles: [app]
+
+  scheduler:
+    <<: *scheduler
+    profiles: [app]
+
+  # Shared infrastructure deployment, managed by the root Makefile.
+  companion-api:
+    <<: *app
+    profiles: [shared]
+    build: *api-build
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Database__ApplyMigrationsOnStartup: "false"
+      ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
+      RabbitMq__ConnectionString: ${COMPANION_API_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
+      Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
+      Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
+      Cors__AllowedOrigins: ${COMPANION_WEB_ORIGIN:-}
+    volumes:
+      - type: bind
+        source: ${COMPANION_API_SECRETS_FILE:-./secrets/deployment-api.json}
+        target: /app/secrets.json
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${COMPANION_API_PORT:-8080}:8080"
+    networks: [backend, frontend]
+
+  companion-web:
+    <<: *app
+    profiles: [shared]
+    build:
+      <<: *web-build
+      args:
+        VITE_COMPANION_API_URL: ${COMPANION_WEB_API_URL:-}
+        VITE_GOOGLE_CLIENT_ID: ${COMPANION_GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_MOCK_MODE: "false"
+        VITE_PUBLIC_ORIGIN: ${COMPANION_PUBLIC_ORIGIN:-}
+    environment:
+      INDEXNOW_KEY: ${INDEXNOW_KEY:-}
+    ports:
+      - "127.0.0.1:${COMPANION_WEB_PORT:-3200}:3000"
+    networks: [frontend]
+
+  companion-extraction:
+    <<: *worker
+    profiles: [shared]
+    build: *extraction-build
+    environment:
+      Extraction__Enabled: "true"
+      ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
+      RabbitMq__ConnectionString: ${COMPANION_EXTRACTION_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Health__WorkerReadyFile: /run/companion-health/subscribed
+    networks: [backend]
+
+  companion-notification:
+    <<: *worker
+    profiles: [shared]
+    build: *notification-build
+    command: [Companion.Notification.dll]
+    environment:
+      RabbitMq__ConnectionString: ${COMPANION_NOTIFICATION_RABBITMQ:-}
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
+      Resend__From: ${COMPANION_RESEND_FROM:-}
+      Health__WorkerReadyFile: /run/companion-health/subscribed
+    networks: [backend]
+
+  companion-realtime:
+    <<: *realtime
+    profiles: [stubs]
+    networks: [frontend]
+
+  companion-reporting:
+    <<: *reporting
+    profiles: [stubs]
+    networks: [backend]
+
+  companion-scheduler:
+    <<: *scheduler
+    profiles: [stubs]
+    networks: [backend]
 
 volumes:
   postgres-data:
   rabbitmq-data:
   seq-data:
   mailpit-data:
+
+networks:
+  frontend:
+    external: true
+    name: ${COMPANION_FRONTEND_NETWORK:-ict-tender-prod_frontend-net}
+  backend:
+    external: true
+    name: ${COMPANION_BACKEND_NETWORK:-ict-tender-prod_backend-net}

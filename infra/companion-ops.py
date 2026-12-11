@@ -195,6 +195,7 @@ def wait_for_health(compose, services, configs, timeout, deploy_timeout):
 
 def main():
     os.environ["COMPOSE_REMOVE_ORPHANS"] = "false"
+    os.environ["COMPOSE_PROFILES"] = "shared,stubs"
     action, *services = sys.argv[1:]
     project = os.environ["PROJECT_NAME"]
     if not re.fullmatch(r"companion-[a-z0-9][a-z0-9_-]*", project):
@@ -202,7 +203,7 @@ def main():
     env_file = os.environ["DEPLOY_ENV"]
     # Use one argument per value so deployment paths never become shell syntax.
     compose = [os.environ["DOCKER"], "compose", "--project-name", project, "--env-file", env_file,
-               "--file", str(ROOT / "docker-compose.apps.yml"), "--profile", "stubs"]
+               "--file", str(ROOT / "docker-compose.yml")]
 
     names = [f"companion-{service}" for service in services]
     if action == "clean":

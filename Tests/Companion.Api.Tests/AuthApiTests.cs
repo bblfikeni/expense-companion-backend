@@ -123,7 +123,7 @@ public sealed class AuthApiTests : IAsyncLifetime
             expense.Status = "Processing";
             db.ExpenseExtractions.Add(new ExpenseExtraction
             {
-                ExpenseId = expense.Id, ExpensePublicId = capturedId, Status = "NeedsReview",
+                ExpenseId = expense.Id, ExpensePublicId = capturedId, Status = ExpenseExtractionStatus.NeedsReview,
                 ImageSetHash = new string('a', 64), StartedAt = DateTimeOffset.UtcNow, CompletedAt = DateTimeOffset.UtcNow,
                 Vendor = "Unreviewed OCR result", ReviewRequired = true,
             });

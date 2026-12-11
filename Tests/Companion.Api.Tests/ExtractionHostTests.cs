@@ -71,21 +71,18 @@ public sealed class ExtractionHostTests
             Assert.True(!configuration.GetValue("Extraction:Enabled", false), Path.GetRelativePath(root, file));
         }
 
-        var composeFiles = Directory.EnumerateFiles(root, "*compose*.y*ml").ToArray();
-        Assert.Contains(Path.Combine(root, "docker-compose.yml"), composeFiles);
-        Assert.Contains(Path.Combine(root, "docker-compose.apps.yml"), composeFiles);
-        foreach (var file in composeFiles)
-        {
-            var values = Regex.Matches(File.ReadAllText(file),
-                """(?m)^\s*(?:-\s*)?Extraction__Enabled\s*[:=]\s*([^#\r\n]+)""")
-                .Select(match => match.Groups[1].Value.Trim().Trim('\'', '"'));
-            if (Path.GetFileName(file) == "docker-compose.yml")
-                Assert.Equal("false", Assert.Single(values));
-            else if (Path.GetFileName(file) == "docker-compose.apps.yml")
-                Assert.Equal("true", Assert.Single(values));
-            else
-                Assert.All(values, value => Assert.Equal("false", value));
-        }
+        var composeFile = Assert.Single(Directory.EnumerateFiles(root, "*compose*.y*ml"));
+        Assert.Equal(Path.Combine(root, "docker-compose.yml"), composeFile);
+        var compose = File.ReadAllText(composeFile);
+        Assert.Equal("${COMPANION_EXTRACTION_ENABLED:-false}", ReadExtractionSetting(compose, "extraction"));
+        Assert.Equal("true", ReadExtractionSetting(compose, "companion-extraction"));
+    }
+
+    private static string ReadExtractionSetting(string compose, string service)
+    {
+        var section = Regex.Match(compose, $@"(?m)^  {Regex.Escape(service)}:\r?\n(?:^    .*\r?\n)*");
+        var setting = Regex.Match(section.Value, @"(?m)^      Extraction__Enabled:[ \t]*(.+)$");
+        return setting.Groups[1].Value.Trim().Trim('\'', '"');
     }
 
     private static HostApplicationBuilder CreateBuilder() => Host.CreateApplicationBuilder(new HostApplicationBuilderSettings

@@ -4,6 +4,26 @@ namespace Companion.Extraction.Logic;
 
 public static class ReceiptTokenConfidence
 {
+    internal static IReadOnlyCollection<OcrResult.OcrWordResult>[]? AlignToLines(
+        string text, IReadOnlyCollection<OcrResult.OcrWordResult> tokens)
+    {
+        var lines = text.Split('\n');
+        var result = new IReadOnlyCollection<OcrResult.OcrWordResult>[lines.Length];
+        using var enumerator = tokens.GetEnumerator();
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var words = lines[index].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var lineTokens = new OcrResult.OcrWordResult[words.Length];
+            for (var word = 0; word < words.Length; word++)
+            {
+                if (!enumerator.MoveNext() || words[word] != enumerator.Current.Text) return null;
+                lineTokens[word] = enumerator.Current;
+            }
+            result[index] = lineTokens;
+        }
+        return enumerator.MoveNext() ? null : result;
+    }
+
     public static double For(string? evidence, IReadOnlyCollection<OcrResult.OcrWordResult> tokens)
     {
         if (string.IsNullOrWhiteSpace(evidence)) return 0;

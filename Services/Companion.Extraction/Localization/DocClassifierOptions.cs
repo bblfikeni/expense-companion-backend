@@ -6,6 +6,39 @@ namespace Companion.Extraction.Localization;
 /// </summary>
 public class DocClassifierOptions
 {
+    // UNVERIFIED against current SARS VAT guidance. These are OCR cues for document review.
+    public Dictionary<DocumentType, string[]>? DocumentHeadings { get; set; } = new()
+    {
+        [DocumentType.AbridgedTaxInvoice] = ["Abridged Tax Invoice", "Verkorte Belastingfaktuur"],
+        [DocumentType.Receipt] = ["Invoice", "Receipt", "Cash Receipt", "Till Receipt", "Till Slip", "Cash Sale",
+            "Sales Receipt", "Tax Receipt", "Faktuur", "Kwitansie", "Kasstrokie", "Kontantverkoping", "Official Receipt"],
+        [DocumentType.Quote] = ["Quote", "Quotation", "Estimate", "Pro-forma", "Proforma", "Kwotasie",
+            "Prysopgawe", "Skatting", "Pro-forma Faktuur"],
+        [DocumentType.EftConfirmation] = ["EFT Confirmation", "EFT Payment Confirmation", "Payment Advice", "Betalingsadvies",
+            "EFT Transfer", "Bankoorplasing", "Instant Money"],
+        [DocumentType.CardSlip] = ["Card Slip", "Card Machine Slip", "Cardholder Copy", "Customer Copy", "Merchant Copy"],
+        [DocumentType.ProofOfPayment] = ["Proof of Payment", "Payment Confirmation", "Bewys van Betaling", "Betalingsbewys"],
+        [DocumentType.CreditNote] = ["Credit Note", "Credit Memo", "Kredietnota", "Refund", "Return Receipt", "Terugbetalingsbewys"],
+        [DocumentType.Statement] = ["Statement", "Rekening", "Account Summary", "Rekeningstaat"],
+        [DocumentType.DeliveryNoteOrOrder] = ["Delivery Note", "Packing Slip", "Purchase Order", "Order Confirmation",
+            "Afleweringsnota", "Pakstrokie", "Aankoopbestelling", "Bestellingsbevestiging"],
+        [DocumentType.BankStatement] = ["Bank Statement", "Bank Account Statement", "Current Account Statement",
+            "Savings Account Statement", "Bankstaat", "Bankrekeningstaat"],
+        [DocumentType.DomainSlip] = ["Fuel Receipt", "Fuel Slip", "Fuel Sale", "Brandstofstrokie", "Toll Receipt", "Toll Slip",
+            "Toll Plaza", "Tolstrokie", "Parking Ticket", "Parking Receipt", "Parkeerstrokie", "Ride Receipt", "Trip Receipt",
+            "Ritkwitansie"],
+    };
+
+    public Dictionary<DocumentType, string[]>? SupportingCues { get; set; } = new()
+    {
+        [DocumentType.EftConfirmation] = ["Bankoorplasing", "Beneficiary", "Begunstigde", "Payment Reference",
+            "Betalingsverwysing", "Transaction Successful", "Transaksie Suksesvol", "Instant Money"],
+        [DocumentType.CardSlip] = ["Cardholder", "Kaarthouer", "PIN Verified", "Contactless", "Kontakloos",
+            "Customer Copy", "Merchant Copy", "Yoco", "iKhokha", "SumUp", "SnapScan", "Zapper"],
+        [DocumentType.BankStatement] = ["Opening Balance", "Closing Balance", "Available Balance", "Beginsaldo", "Eindsaldo"],
+        [DocumentType.DomainSlip] = ["Fuel Grade", "Petrol", "Diesel", "Litres", "Parking Duration", "Toll Plaza", "Trip Fare"],
+    };
+
     /// <summary>Keywords for Tax Invoice (English + Afrikaans).</summary>
     public HashSet<string> TaxInvoiceKeywords { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -294,7 +294,7 @@ public sealed class ImageApiTests(PostgresFixture postgres) : IAsyncLifetime
         {
             ExpenseId = expense.Id,
             ExpensePublicId = expenseId,
-            Status = "NeedsReview",
+            Status = ExpenseExtractionStatus.NeedsReview,
             ImageSetHash = new string('a', 64),
             StartedAt = DateTimeOffset.UtcNow,
             CompletedAt = DateTimeOffset.UtcNow,

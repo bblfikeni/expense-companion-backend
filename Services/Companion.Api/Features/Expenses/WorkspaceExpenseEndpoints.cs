@@ -9,6 +9,7 @@ internal static class WorkspaceExpenseEndpoints
 {
     private static readonly string[] BusinessTypes = ["Sole Proprietor", "PTY Ltd", "CC", "Partnership"];
     private static readonly string[] DocumentTypes = ["tax_invoice", "till_receipt", "pro_forma", "credit_note", "other"];
+    private const long MaximumAmountCents = 999_999_999_999;
 
     public static void MapWorkspaceExpenseEndpoints(this WebApplication app)
     {
@@ -117,7 +118,7 @@ internal static class WorkspaceExpenseEndpoints
 
             if (expense.Status != "Processing" ||
                 !await db.ExpenseExtractions.AnyAsync(item => item.ExpenseId == expense.Id &&
-                    (item.Status == "NeedsReview" || item.Status == "Failed"), ct))
+                    (item.Status == ExpenseExtractionStatus.NeedsReview || item.Status == ExpenseExtractionStatus.Failed), ct))
                 return Results.Problem(statusCode: 409, title: "The receipt is still being processed.");
 
             SaveFields(expense, request);
@@ -131,7 +132,9 @@ internal static class WorkspaceExpenseEndpoints
         expense.ExpenseDate == request.Date && expense.SupplierName == request.SupplierName!.Trim() &&
         expense.SupplierVatNumber == EmptyToNull(request.SupplierVatNumber) &&
         expense.InvoiceReference == EmptyToNull(request.InvoiceReference) && expense.DocumentType == request.DocumentType &&
-        expense.TotalAmountCents == request.TotalAmountCents && expense.VatAmountCents == request.VatAmountCents &&
+        ((expense.TotalAmountCents == request.TotalAmountCents && expense.VatAmountCents == request.VatAmountCents) ||
+         (request.DocumentType == "credit_note" && expense.TotalAmountCents == CreditAmount(request.TotalAmountCents) &&
+          expense.VatAmountCents == CreditAmount(request.VatAmountCents))) &&
         expense.CategoryCode == request.CategoryCode && expense.Notes == EmptyToNull(request.Notes);
 
     private static IQueryable<WorkspaceMembership> Memberships(CompanionDbContext db, Guid profileId) =>
@@ -153,8 +156,9 @@ internal static class WorkspaceExpenseEndpoints
         expense.SupplierVatNumber = EmptyToNull(request.SupplierVatNumber);
         expense.InvoiceReference = EmptyToNull(request.InvoiceReference);
         expense.DocumentType = request.DocumentType;
-        expense.TotalAmountCents = request.TotalAmountCents;
-        expense.VatAmountCents = request.VatAmountCents;
+        var credit = request.DocumentType == "credit_note";
+        expense.TotalAmountCents = credit ? CreditAmount(request.TotalAmountCents) : request.TotalAmountCents;
+        expense.VatAmountCents = credit ? CreditAmount(request.VatAmountCents) : request.VatAmountCents;
         expense.CategoryCode = request.CategoryCode;
         expense.Notes = EmptyToNull(request.Notes);
         expense.Status = "Recorded";
@@ -162,12 +166,24 @@ internal static class WorkspaceExpenseEndpoints
 
     private static Guid ProfileId(ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
     private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static long CreditAmount(long amount) => -Math.Abs(amount);
     private static bool ValidVat(string? value) => value is null || value.Length == 10 && value[0] == '4' && value.All(char.IsAsciiDigit);
     private static bool Valid(ExpenseFields? request) => request is not null && request.Date != default &&
         request.SupplierName?.Trim().Length is > 0 and <= 255 && ValidVat(EmptyToNull(request.SupplierVatNumber)) &&
         (request.InvoiceReference?.Length ?? 0) <= 255 && (request.Notes?.Length ?? 0) <= 4000 &&
         DocumentTypes.Contains(request.DocumentType) && request.CategoryCode is { Length: 4 } category && category.All(char.IsAsciiDigit) &&
-        request.TotalAmountCents is > 0 and <= 999_999_999_999 && request.VatAmountCents >= 0 && request.VatAmountCents <= request.TotalAmountCents;
+        ValidAmounts(request);
+
+    private static bool ValidAmounts(ExpenseFields request)
+    {
+        var total = request.TotalAmountCents;
+        var vat = request.VatAmountCents;
+        if (request.DocumentType != "credit_note")
+            return total is > 0 and <= MaximumAmountCents && vat >= 0 && vat <= total;
+        if (total is 0 or < -MaximumAmountCents or > MaximumAmountCents) return false;
+        var magnitude = Math.Abs(total);
+        return vat >= -magnitude && vat <= magnitude;
+    }
     private static IResult InvalidExpense() => Results.Problem(statusCode: 400, title: "Enter valid expense details and amounts.");
 }
 

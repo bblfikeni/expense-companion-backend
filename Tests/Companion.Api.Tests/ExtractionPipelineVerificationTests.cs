@@ -111,10 +111,11 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
     }
 
     [UnixTheory]
-    [InlineData("success", "NeedsReview")]
-    [InlineData("timeout", "Failed")]
-    [InlineData("parse-failure", "NeedsReview")]
-    public async Task FullProcessingLogsExcludeReceiptData(string scenario, string expectedStatus)
+    [InlineData("success", ExpenseExtractionStatus.NeedsReview)]
+    [InlineData("timeout", ExpenseExtractionStatus.Failed)]
+    [InlineData("parse-failure", ExpenseExtractionStatus.NeedsReview)]
+    [InlineData("no-text", ExpenseExtractionStatus.NeedsReview)]
+    public async Task FullProcessingLogsExcludeReceiptData(string scenario, ExpenseExtractionStatus expectedStatus)
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
         using var admin = CompanionHosts.Build(connectionString);
@@ -126,7 +127,12 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
         try
         {
             var executable = Path.Combine(directory.FullName, FileName);
-            var lines = scenario == "parse-failure" ? new[] { "??", "123", Marker } : ReceiptLines;
+            var lines = scenario switch
+            {
+                "parse-failure" => ["??", "123", Marker],
+                "no-text" => [],
+                _ => ReceiptLines,
+            };
             var script = "#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '" + FileName + "' >&2\n";
             script += "cat <<'TSV'\n" + ToTsv(lines) + "\nTSV\n";
             if (scenario == "timeout") script += "exec sleep 600\n";
@@ -163,7 +169,17 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
             Assert.Equal(scenario == "success" ? 92814L : (long?)null, result.TotalAmountCents);
             Assert.Contains(logs.Messages, message => message.Contains("Receipt extraction started", StringComparison.Ordinal));
             if (scenario == "timeout")
+            {
                 Assert.Contains(logs.Messages, message => message.Contains("OcrTimeout", StringComparison.Ordinal));
+                Assert.NotNull(result.CompletedAt);
+                var page = await verify.ExpenseImageResults.SingleAsync(watchdog.Token);
+                Assert.Equal("OcrTimeout", page.FailureReason);
+            }
+            if (scenario == "no-text")
+            {
+                var page = await verify.ExpenseImageResults.SingleAsync(watchdog.Token);
+                Assert.Equal("NoText", page.FailureReason);
+            }
             foreach (var secret in new[]
             {
                 Marker, Vendor, PrintedTotal, PrintedVat, "92814", "6472", VatNumber, FileName,
@@ -213,11 +229,12 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
 
     private sealed class RecordingOcr : IOcrEngine
     {
-        public int Calls { get; private set; }
+        private int _calls;
+        public int Calls => _calls;
 
         public Task<OcrResult> ExtractAsync(byte[] imageBytes, CancellationToken cancellationToken = default)
         {
-            Calls++;
+            Interlocked.Increment(ref _calls);
             return Task.FromResult(TesseractTsv.Parse(ToTsv(ReceiptLines), cancellationToken));
         }
     }

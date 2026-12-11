@@ -18,8 +18,11 @@ namespace Companion.Api.Tests;
 [Collection(PostgresCollection.Name)]
 public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 {
-    [Fact]
-    public async Task ProcessesStoredImageAndDuplicateDeliveryDoesNotDuplicateResults()
+    [Theory]
+    [InlineData(false, 10000, 1304, null)]
+    [InlineData(true, -10000, -1304, "credit_note")]
+    public async Task ProcessesStoredImageAndDuplicateDeliveryDoesNotDuplicateResults(
+        bool credit, long total, long vat, string? documentType)
     {
         using var host = CompanionHosts.Build(await postgres.CreateEmptyDatabaseAsync());
         await host.ApplyCompanionMigrationsAsync();
@@ -50,7 +53,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
             await db.SaveChangesAsync();
         }
 
-        var ocr = new MemoryCapturingOcrEngine();
+        var ocr = new MemoryCapturingOcrEngine(credit);
         var settings = new ExtractionOptions { Enabled = true, RetryBackoffBaseSeconds = 0 };
         var processor = new ReceiptExtractionProcessor(factory, ocr, Microsoft.Extensions.Options.Options.Create(settings), TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
@@ -62,20 +65,25 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 
         await using var verify = await factory.CreateDbContextAsync();
         var extraction = await verify.ExpenseExtractions.SingleAsync();
-        Assert.Equal("NeedsReview", extraction.Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, extraction.Status);
         Assert.Equal(2, extraction.AttemptCount);
         Assert.True(extraction.ReviewRequired);
         Assert.NotNull(extraction.CompletedAt);
-        Assert.Equal(10000, extraction.TotalAmountCents);
-        Assert.Equal(1304, extraction.VatAmountCents);
+        Assert.Equal(total, extraction.TotalAmountCents);
+        Assert.Equal(vat, extraction.VatAmountCents);
+        Assert.Equal("DOC-342", extraction.InvoiceReference);
+        Assert.Equal(documentType, extraction.SuggestedDocumentType);
         Assert.Equal("Demo Market", extraction.Vendor);
         Assert.Equal("2026-11-25", extraction.ExpenseDate);
         Assert.Single(await verify.ExpenseImageResults.ToListAsync());
         Assert.Equal("Processing", (await verify.Expenses.SingleAsync(e => e.PublicId == expensePublicId)).Status);
     }
 
-    [Fact]
-    public async Task ContinuationPageContributesReceiptTextButProofOfPaymentDoesNot()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("process", "OcrProcessException")]
+    [InlineData("budget", "OcrBudgetExceeded")]
+    public async Task ReceiptSuggestionsSurviveAnUnreadableProofPage(string? failure, string? reason)
     {
         using var host = CompanionHosts.Build(await postgres.CreateEmptyDatabaseAsync());
         await host.ApplyCompanionMigrationsAsync();
@@ -83,7 +91,8 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
         var texts = new Dictionary<byte, string>
         {
             [1] = "Demo Market\nTax Invoice\nDate: 25/11/2026",
-            [2] = "Items continued\nTotal R100.00\nVAT R13.04",
+            [2] = failure == "process" ? "Terminal 12\nTotal R100.00\nVAT R13.04" :
+                "Items continued\nTotal R100.00\nVAT R13.04",
             [3] = "Total R999.00",
         };
         Guid expensePublicId;
@@ -106,7 +115,8 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
                     ContentType = "image/png",
                     SizeBytes = bytes.Length,
                     Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
-                    Label = pageNo == 3 ? "ProofOfPayment" : null,
+                    Label = pageNo == 3 ? "ProofOfPayment" :
+                        pageNo == 2 && failure == "process" ? "Receipt" : null,
                     Width = 1,
                     Height = 1,
                     CreatedAt = DateTimeOffset.UtcNow,
@@ -116,8 +126,12 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
             await db.SaveChangesAsync();
         }
 
-        var ocr = new TextOcrEngine(texts);
-        var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
+        var ocr = new TextOcrEngine(texts, failure);
+        var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions
+        {
+            Enabled = true,
+            MessageTimeoutSeconds = failure == "budget" ? 2 : 120,
+        });
         var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(new ReceiptUploadedEvent { EventId = Guid.NewGuid(), ExpensePublicId = expensePublicId },
@@ -128,7 +142,13 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
         Assert.Equal(10000, extraction.TotalAmountCents);
         Assert.Equal(1304, extraction.VatAmountCents);
         Assert.Equal("Demo Market", extraction.Vendor);
-        Assert.Equal(3, await verify.ExpenseImageResults.CountAsync());
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, extraction.Status);
+        Assert.Equal(1, extraction.AttemptCount);
+        var pages = await verify.ExpenseImageResults.OrderBy(page => page.PageNo).ToListAsync();
+        Assert.Equal([1, 2, 3], pages.Select(page => page.PageNo));
+        Assert.All(pages.Take(2), page => Assert.Null(page.FailureReason));
+        if (failure == "process") Assert.Equal("TaxInvoiceOrReceipt", pages[1].DocumentType);
+        Assert.Equal(reason, pages[2].FailureReason);
     }
 
     [Fact]
@@ -158,7 +178,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
             {
                 ExpenseId = expense.Id, ExpensePublicId = expense.PublicId,
                 ImageSetHash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(imageHash))),
-                Status = "Processing", StartedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+                Status = ExpenseExtractionStatus.Processing, StartedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
                 AttemptCount = 2, OverallConfidence = 0, ReviewRequired = true,
             });
             await db.SaveChangesAsync();
@@ -175,7 +195,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 
         await using var verify = await factory.CreateDbContextAsync();
         var extraction = await verify.ExpenseExtractions.SingleAsync();
-        Assert.Equal("Failed", extraction.Status);
+        Assert.Equal(ExpenseExtractionStatus.Failed, extraction.Status);
         Assert.Equal(2, extraction.AttemptCount);
         Assert.Equal(0, ocr.Calls);
     }
@@ -235,7 +255,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 
             await using var verify = await factory.CreateDbContextAsync();
             var result = await verify.ExpenseExtractions.SingleAsync();
-            Assert.Equal("NeedsReview", result.Status);
+            Assert.Equal(ExpenseExtractionStatus.NeedsReview, result.Status);
             Assert.Equal(2, result.AttemptCount);
             Assert.Single(await verify.ExpenseImageResults.ToListAsync());
         }
@@ -273,17 +293,17 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
         }
     }
 
-    private sealed class MemoryCapturingOcrEngine : IOcrEngine
+    private sealed class MemoryCapturingOcrEngine(bool credit) : IOcrEngine
     {
         private int _fail = 1;
         public byte[]? CapturedBytes { get; private set; }
-        private const string Text = "Demo Market\nTax Invoice\nDate: 25/11/2026\nTotal R100.00\nVAT R13.04";
+        private readonly string _text = $"Demo Market\n{(credit ? "Credit Note" : "Tax Invoice")}\nDate: 25/11/2026\nInvoice No. DOC-342\nTotal R100.00\nVAT R13.04";
 
         public Task<OcrResult> ExtractAsync(byte[] imageBytes, CancellationToken cancellationToken = default)
         {
             CapturedBytes = imageBytes.ToArray();
             if (Interlocked.Exchange(ref _fail, 0) == 1) throw new IOException("Injected transient OCR failure");
-            var lines = Text.Split('\n').Select(text => new OcrResult.OcrLineResult
+            var lines = _text.Split('\n').Select(text => new OcrResult.OcrLineResult
             {
                 Text = text,
                 Confidence = 0.95,
@@ -295,14 +315,19 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
                     BoundingBox = RectangleF.Empty,
                 }).ToList(),
             }).ToList();
-            return Task.FromResult(new OcrResult { Text = Text, MeanConfidence = 0.95, Lines = lines });
+            return Task.FromResult(new OcrResult { Text = _text, MeanConfidence = 0.95, Lines = lines });
         }
     }
 
-    private sealed class TextOcrEngine(IReadOnlyDictionary<byte, string> texts) : IOcrEngine
+    private sealed class TextOcrEngine(IReadOnlyDictionary<byte, string> texts, string? failure = null) : IOcrEngine
     {
-        public Task<OcrResult> ExtractAsync(byte[] imageBytes, CancellationToken cancellationToken = default)
+        public async Task<OcrResult> ExtractAsync(byte[] imageBytes, CancellationToken cancellationToken = default)
         {
+            if (imageBytes[0] == 3)
+            {
+                if (failure == "process") throw new OcrProcessException("private OCR output");
+                if (failure == "budget") await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
             var text = texts[imageBytes[0]];
             var lines = text.Split('\n').Select(line => new OcrResult.OcrLineResult
             {
@@ -313,7 +338,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
                     Text = word, Confidence = 0.95, BoundingBox = RectangleF.Empty,
                 }).ToList(),
             }).ToList();
-            return Task.FromResult(new OcrResult { Text = text, MeanConfidence = 0.95, Lines = lines });
+            return new OcrResult { Text = text, MeanConfidence = 0.95, Lines = lines };
         }
     }
 

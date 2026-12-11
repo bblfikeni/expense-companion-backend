@@ -2,6 +2,7 @@ using Companion.Extraction.Ocr;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace Companion.Extraction.Localization;
 
@@ -12,6 +13,8 @@ namespace Companion.Extraction.Localization;
 /// </summary>
 public static class ReceiptMerger
 {
+    private const string WhitespacePattern = @"\s+";
+
     /// <summary>
     /// Merges OCR line texts from multiple images in page_no order into one consolidated text.
     /// Duplicate adjacent lines (tolerant to minor OCR differences) are removed.
@@ -57,7 +60,7 @@ public static class ReceiptMerger
 
         var trimmed = line.Trim().ToLowerInvariant();
         // Collapse multiple spaces
-        var collapsed = System.Text.RegularExpressions.Regex.Replace(trimmed, @"\s+", " ");
+        var collapsed = Regex.Replace(trimmed, WhitespacePattern, " ");
         return collapsed;
     }
 

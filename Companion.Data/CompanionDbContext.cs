@@ -136,6 +136,15 @@ public class CompanionDbContext
                 .HasForeignKey(e => e.ProfileId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<ExpenseExtractionStatusEntry>(entity =>
+        {
+            entity.ToTable("expense_extraction_statuses");
+            entity.HasKey(status => status.Code);
+            entity.Property(status => status.Code).HasConversion<string>().HasColumnType("varchar(20)");
+            entity.HasData(Enum.GetValues<ExpenseExtractionStatus>()
+                .Select(code => new ExpenseExtractionStatusEntry { Code = code }));
+        });
+
         builder.Entity<ExpenseExtraction>(entity =>
         {
             entity.ToTable("expense_extractions");
@@ -148,7 +157,11 @@ public class CompanionDbContext
                 .HasColumnType("uuid")
                 .HasDefaultValueSql("gen_random_uuid()");
 
-            entity.Property(e => e.Status).HasColumnType("varchar(20)");
+            entity.Property(e => e.Status).HasConversion<string>().HasColumnType("varchar(20)");
+            entity.HasOne<ExpenseExtractionStatusEntry>()
+                .WithMany()
+                .HasForeignKey(e => e.Status)
+                .OnDelete(DeleteBehavior.Restrict);
 
             entity.Property(e => e.ImageSetHash).HasColumnType("varchar(64)");
 
@@ -159,6 +172,8 @@ public class CompanionDbContext
             entity.Property(e => e.RejectionReason).HasColumnType("varchar(50)");
 
             entity.Property(e => e.Vendor).HasColumnType("varchar(255)");
+            entity.Property(e => e.InvoiceReference).HasColumnType("varchar(255)");
+            entity.Property(e => e.SuggestedDocumentType).HasColumnType("varchar(20)");
 
             entity.Property(e => e.ExpenseDate).HasColumnName("expense_date").HasColumnType("varchar(50)");
 

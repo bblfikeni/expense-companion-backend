@@ -54,7 +54,13 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
                     {
                         ExpenseId = expense.Id, ExpensePublicId = expense.PublicId,
                         ImageSetHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(imageHash))),
-                        Status = name switch { "retry" or "future" => "RetryPending", "completed" => "NeedsReview", "failed" => "Failed", _ => "Processing" },
+                        Status = name switch
+                        {
+                            "retry" or "future" => ExpenseExtractionStatus.RetryPending,
+                            "completed" => ExpenseExtractionStatus.NeedsReview,
+                            "failed" => ExpenseExtractionStatus.Failed,
+                            _ => ExpenseExtractionStatus.Processing,
+                        },
                         StartedAt = name == "active" ? now : now.AddHours(-1),
                         AttemptCount = name == "cap" ? 3 : 1,
                         NextAttemptAt = name == "future" ? now.AddHours(1) : name == "retry" ? now.AddMinutes(-1) : null,
@@ -91,11 +97,11 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         await using var verify = await factory.CreateDbContextAsync();
         var rows = await verify.ExpenseExtractions.ToDictionaryAsync(e => e.ExpensePublicId);
         foreach (var name in new[] { "missing", "expired", "retry", "completed" })
-            Assert.Equal("NeedsReview", rows[ids[name]].Status);
-        Assert.Equal("Processing", rows[ids["active"]].Status);
-        Assert.Equal("RetryPending", rows[ids["future"]].Status);
-        Assert.Equal("Failed", rows[ids["failed"]].Status);
-        Assert.Equal("Failed", rows[ids["cap"]].Status);
+            Assert.Equal(ExpenseExtractionStatus.NeedsReview, rows[ids[name]].Status);
+        Assert.Equal(ExpenseExtractionStatus.Processing, rows[ids["active"]].Status);
+        Assert.Equal(ExpenseExtractionStatus.RetryPending, rows[ids["future"]].Status);
+        Assert.Equal(ExpenseExtractionStatus.Failed, rows[ids["failed"]].Status);
+        Assert.Equal(ExpenseExtractionStatus.Failed, rows[ids["cap"]].Status);
         Assert.Equal(3, rows[ids["cap"]].AttemptCount);
         Assert.False(rows.ContainsKey(ids["fresh"]));
         Assert.Equal(new[] { ids["missing"], ids["expired"], ids["retry"] }.Order(),
@@ -177,7 +183,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
             await active;
         }
         await using var verify = await factory.CreateDbContextAsync();
-        Assert.Equal("NeedsReview", (await verify.ExpenseExtractions.SingleAsync()).Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, (await verify.ExpenseExtractions.SingleAsync()).Status);
         Assert.Single(await verify.ExpenseImageResults.ToListAsync());
     }
 
@@ -206,7 +212,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
                 {
                     ExpenseId = expense.Id, ExpensePublicId = expense.PublicId,
                     ImageSetHash = Convert.ToHexStringLower(SHA256.HashData(bytes)),
-                    Status = "NeedsReview", StartedAt = now, CompletedAt = now,
+                    Status = ExpenseExtractionStatus.NeedsReview, StartedAt = now, CompletedAt = now,
                     OverallConfidence = 0, ReviewRequired = true,
                 });
             }
@@ -238,7 +244,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         Assert.Equal(1, ocr.Calls);
         await using var verify = await factory.CreateDbContextAsync();
-        Assert.Equal("NeedsReview", (await verify.ExpenseExtractions.SingleAsync(e => e.ExpensePublicId == eligiblePublicId)).Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, (await verify.ExpenseExtractions.SingleAsync(e => e.ExpensePublicId == eligiblePublicId)).Status);
         Assert.Equal(1, await verify.ExpenseImageResults.CountAsync());
     }
 
@@ -278,7 +284,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         {
             var delivery = processor.ProcessAsync(Assert.Single(bus.Published), interrupted.Token);
             await using var db = await factory.CreateDbContextAsync(watchdog.Token);
-            while (!await db.ExpenseExtractions.AnyAsync(row => row.Status == "RetryPending", watchdog.Token))
+            while (!await db.ExpenseExtractions.AnyAsync(row => row.Status == ExpenseExtractionStatus.RetryPending, watchdog.Token))
                 await Task.Delay(20, watchdog.Token);
             interrupted.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery.WaitAsync(watchdog.Token));
@@ -291,7 +297,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         await processor.ProcessAsync(bus.Published[1], watchdog.Token);
         await using var verify = await factory.CreateDbContextAsync(watchdog.Token);
         var extraction = await verify.ExpenseExtractions.SingleAsync(watchdog.Token);
-        Assert.Equal("NeedsReview", extraction.Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, extraction.Status);
         Assert.Equal(2, extraction.AttemptCount);
         Assert.Equal(2, ocr.Calls);
     }
@@ -356,7 +362,7 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         }
         await worker.SweepOnceAsync(CancellationToken.None);
         await using var verify = await factory.CreateDbContextAsync();
-        Assert.Equal("NeedsReview", (await verify.ExpenseExtractions.SingleAsync()).Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, (await verify.ExpenseExtractions.SingleAsync()).Status);
         Assert.Single(await verify.ExpenseImageResults.ToListAsync());
         Assert.Equal(1, ocr.Calls);
     }

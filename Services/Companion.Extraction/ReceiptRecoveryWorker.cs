@@ -1,4 +1,5 @@
 using Companion.Data;
+using Companion.Data.Models;
 using Companion.Events;
 using Companion.Extraction.Configuration;
 using Companion.Messaging;
@@ -62,9 +63,9 @@ public sealed class ReceiptRecoveryWorker(
                 ) AND NOT EXISTS (
                     SELECT 1 FROM expense_extractions x
                     WHERE x.expense_id = e.id
-                      AND (x.completed_at IS NOT NULL OR x.status NOT IN ('Processing', 'RetryPending')
-                           OR (x.status = 'Processing' AND x.started_at > {expiredBefore})
-                           OR (x.status = 'RetryPending' AND x.next_attempt_at > {now}))
+                      AND (x.completed_at IS NOT NULL OR x.status NOT IN ({nameof(ExpenseExtractionStatus.Processing)}, {nameof(ExpenseExtractionStatus.RetryPending)})
+                           OR (x.status = {nameof(ExpenseExtractionStatus.Processing)} AND x.started_at > {expiredBefore})
+                           OR (x.status = {nameof(ExpenseExtractionStatus.RetryPending)} AND x.next_attempt_at > {now}))
                 )
                 """).AsNoTracking();
             _roundEnd ??= await candidates

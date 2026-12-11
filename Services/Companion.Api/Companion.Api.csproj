@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenAPI" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" />
     <PackageReference Include="Serilog.AspNetCore" />
     <!-- Design-time only (dotnet ef). The gateway is the startup project that

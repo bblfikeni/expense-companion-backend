@@ -18,7 +18,7 @@ public sealed class ExpenseExtraction
     public Guid ExpensePublicId { get; set; }
 
     /// <summary>Extraction status.</summary>
-    public string Status { get; set; } = null!; // None/Processing/Qualified/Rejected
+    public ExpenseExtractionStatus Status { get; set; }
 
     /// <summary>Overall confidence 0.00 to 1.00.</summary>
     public double OverallConfidence { get; set; }
@@ -34,6 +34,10 @@ public sealed class ExpenseExtraction
 
     /// <summary>Vendor name extracted from the receipt.</summary>
     public string? Vendor { get; set; }
+
+    public string? InvoiceReference { get; set; }
+
+    public string? SuggestedDocumentType { get; set; }
 
     /// <summary>Transaction date extracted from the receipt.</summary>
     public string? ExpenseDate { get; set; }

@@ -100,12 +100,12 @@ validate it after deploying. `FAQPage` is intentionally omitted.
    `COMPANION_PUBLIC_ORIGIN=https://REAL_HOST` and `COMPANION_WEB_API_URL` in the
    private `secrets/deployment.env`; set `INDEXNOW_KEY` there if using IndexNow.
    `make deploy-web` invokes Compose `up --detach --build --no-deps` with that
-   environment file and `docker-compose.apps.yml`. The origin goes through its
-   build argument into Vite; the key is runtime-only. The shared web service uses
+   environment file and the shared deployment profiles in `docker-compose.yml`.
+   Vite uses the origin at build time, and the key is runtime-only. The shared web service uses
    the pre-existing external `COMPANION_FRONTEND_NETWORK` (default
-   `ict-tender-prod_frontend-net`); verify its actual name. `web/compose.yml` is
-   instead an independent local stack. Commit the `web` submodule changes and
-   update the parent gitlink when publishing.
+   `ict-tender-prod_frontend-net`); verify its actual name. To run the local web
+   container, use `docker compose --profile app up -d --build web` from the root.
+   Commit the `web` submodule changes and update the parent gitlink when publishing.
 2. Locate the real ingress and configure the canonical HTTPS host to forward
    `/`, `/privacy`, `/tutorials`, `/sitemap.xml`, `/robots.txt`, assets, and the
    exact `/<INDEXNOW_KEY>.txt` path to the Node service. Preserve Host, response

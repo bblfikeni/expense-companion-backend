@@ -14,6 +14,12 @@ public class DateParserTests
     [InlineData("26 Mei 2026")]
     [InlineData("26 Okt 2026")]
     [InlineData("26 Des 2025")]
+    [InlineData("8/11/2026")]
+    [InlineData("08-11-2026")]
+    [InlineData("08 Nov. 26")]
+    [InlineData("8 November 2026")]
+    [InlineData("8 Junie 2026")]
+    [InlineData("8 Februarie 26")]
     public void ParsesSupportedDates(string input) => Assert.NotNull(DateParser.Parse(input, Today));
 
     [Theory]

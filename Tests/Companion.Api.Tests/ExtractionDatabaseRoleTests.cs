@@ -90,7 +90,7 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
 
         await using var verify = await adminFactory.CreateDbContextAsync();
         var extraction = await verify.ExpenseExtractions.SingleAsync();
-        Assert.Equal("NeedsReview", extraction.Status);
+        Assert.Equal(ExpenseExtractionStatus.NeedsReview, extraction.Status);
         Assert.Equal(2, extraction.AttemptCount);
         Assert.Equal(2, fake.Calls);
         Assert.Equal(extraction.Id, (await verify.ExpenseImageResults.SingleAsync()).ExtractionId);

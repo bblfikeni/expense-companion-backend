@@ -31,7 +31,7 @@ public static class ExpenseExtractionEndpoints
                 .Select(extraction => new ExpenseExtractionResponse(
                     expense.PublicId,
                     expense.Status,
-                    expense.Status == "Recorded" ? "Reviewed" : extraction.Status,
+                    expense.Status == "Recorded" ? "Reviewed" : extraction.Status.ToString(),
                     extraction.Vendor,
                     extraction.ExpenseDate,
                     extraction.TotalAmountCents,
@@ -46,13 +46,17 @@ public static class ExpenseExtractionEndpoints
                     extraction.VatNumberConfidence,
                     extraction.DocumentValidityConfidence,
                     expense.Status != "Recorded" && extraction.ReviewRequired,
-                    extraction.CompletedAt))
+                    extraction.CompletedAt,
+                    db.ExpenseImageResults.Where(page => page.ExtractionId == extraction.Id && page.FailureReason != null)
+                        .OrderBy(page => page.PageNo).Select(page => page.PageNo).ToArray(),
+                    extraction.InvoiceReference,
+                    extraction.SuggestedDocumentType))
                 .FirstOrDefaultAsync(ct);
 
             return Results.Ok(result ?? new ExpenseExtractionResponse(
                 expense.PublicId, expense.Status, expense.Status == "Recorded" ? "NotRequested" : "Pending",
                 null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null));
+                null, null, null, null, null, null, null, null, []));
         })
         .WithName("GetExpenseExtraction")
         .RequireAuthorization("images:read")

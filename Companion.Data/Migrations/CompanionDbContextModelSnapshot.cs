@@ -236,6 +236,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("varchar(64)")
                         .HasColumnName("image_set_hash");
 
+                    b.Property<string>("InvoiceReference")
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("invoice_reference");
+
                     b.Property<bool?>("IsValidTaxInvoice")
                         .HasColumnType("boolean")
                         .HasColumnName("is_valid_tax_invoice");
@@ -264,6 +268,10 @@ namespace Companion.Data.Migrations
                         .IsRequired()
                         .HasColumnType("varchar(20)")
                         .HasColumnName("status");
+
+                    b.Property<string>("SuggestedDocumentType")
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("suggested_document_type");
 
                     b.Property<long?>("TotalAmountCents")
                         .HasColumnType("bigint")
@@ -308,6 +316,9 @@ namespace Companion.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_expense_extractions_expense_public_id");
 
+                    b.HasIndex("Status")
+                        .HasDatabaseName("ix_expense_extractions_status");
+
                     b.HasIndex("ExpenseId", "ImageSetHash")
                         .IsUnique()
                         .HasDatabaseName("ix_expense_extractions_expense_id_image_set_hash");
@@ -316,6 +327,48 @@ namespace Companion.Data.Migrations
                         .HasDatabaseName("ix_expense_extractions_expense_id_status");
 
                     b.ToTable("expense_extractions", (string)null);
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.ExpenseExtractionStatusEntry", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("code");
+
+                    b.HasKey("Code")
+                        .HasName("pk_expense_extraction_statuses");
+
+                    b.ToTable("expense_extraction_statuses", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "None"
+                        },
+                        new
+                        {
+                            Code = "Processing"
+                        },
+                        new
+                        {
+                            Code = "RetryPending"
+                        },
+                        new
+                        {
+                            Code = "NeedsReview"
+                        },
+                        new
+                        {
+                            Code = "Failed"
+                        },
+                        new
+                        {
+                            Code = "Qualified"
+                        },
+                        new
+                        {
+                            Code = "Rejected"
+                        });
                 });
 
             modelBuilder.Entity("Companion.Data.Models.ExpenseImage", b =>
@@ -1037,6 +1090,16 @@ namespace Companion.Data.Migrations
                         .HasConstraintName("fk_expenses_workspaces_workspace_id");
 
                     b.Navigation("Workspace");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.ExpenseExtraction", b =>
+                {
+                    b.HasOne("Companion.Data.Models.ExpenseExtractionStatusEntry", null)
+                        .WithMany()
+                        .HasForeignKey("Status")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_expense_extractions_expense_extraction_statuses_status");
                 });
 
             modelBuilder.Entity("Companion.Data.Models.ExpenseImage", b =>

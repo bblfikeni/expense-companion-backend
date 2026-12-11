@@ -37,13 +37,14 @@ public sealed class ExpenseExtractionApiTests(PostgresFixture postgres) : IAsync
             new WorkspaceMembership { Workspace = workspace, Profile = owner },
             new WorkspaceMembership { Workspace = otherWorkspace, Profile = other });
         await db.SaveChangesAsync();
-        db.ExpenseExtractions.Add(new ExpenseExtraction
+        var extraction = new ExpenseExtraction
         {
             ExpenseId = expense.Id,
             ExpensePublicId = expense.PublicId,
             ImageSetHash = new string('a', 64),
-            Status = "NeedsReview",
+            Status = ExpenseExtractionStatus.NeedsReview,
             Vendor = "Example Market",
+            InvoiceReference = "INV-21",
             ExpenseDate = "2026-11-25",
             TotalAmountCents = 12345,
             VatAmountCents = 1609,
@@ -60,10 +61,16 @@ public sealed class ExpenseExtractionApiTests(PostgresFixture postgres) : IAsync
             ReviewRequired = true,
             StartedAt = DateTimeOffset.UtcNow,
             CompletedAt = DateTimeOffset.UtcNow,
+        };
+        db.ExpenseExtractions.Add(extraction);
+        db.ExpenseImageResults.Add(new ExpenseImageResult
+        {
+            Extraction = extraction, PageNo = 2, DocumentType = "Unknown",
+            OcrEngine = "Tesseract", FailureReason = "OcrTimeout",
         });
         await db.SaveChangesAsync();
         var jwt = scope.ServiceProvider.GetRequiredService<Companion.Api.Options.AuthOptions>().Jwt;
-        _ownerToken = Token(owner, jwt.SigningKey, jwt.Issuer, jwt.Audience);
+        _ownerToken = Token(owner, jwt.SigningKey, jwt.Issuer, jwt.Audience, "images:write");
         _otherToken = Token(other, jwt.SigningKey, jwt.Issuer, jwt.Audience);
     }
 
@@ -89,8 +96,10 @@ public sealed class ExpenseExtractionApiTests(PostgresFixture postgres) : IAsync
         Assert.Equal("Processing", body.GetProperty("expenseStatus").GetString());
         Assert.Equal("NeedsReview", body.GetProperty("extractionStatus").GetString());
         Assert.Equal("Example Market", body.GetProperty("vendor").GetString());
+        Assert.Equal("INV-21", body.GetProperty("invoiceReference").GetString());
         Assert.Equal(12345, body.GetProperty("totalAmountCents").GetInt64());
         Assert.Equal(0.85, body.GetProperty("documentValidityConfidence").GetDouble(), 2);
+        Assert.Equal(2, Assert.Single(body.GetProperty("failedPages").EnumerateArray()).GetInt32());
         Assert.False(body.TryGetProperty("id", out _));
         Assert.False(body.TryGetProperty("expenseInternalId", out _));
         Assert.DoesNotContain("ocr", body.ToString(), StringComparison.OrdinalIgnoreCase);
@@ -105,6 +114,37 @@ public sealed class ExpenseExtractionApiTests(PostgresFixture postgres) : IAsync
         Assert.True(pending.RootElement.GetProperty("totalAmountCents").ValueKind == JsonValueKind.Null);
     }
 
+    [Fact]
+    public async Task RecordsCreditNotesAsNegativeAndPreservesTheReviewedReference()
+    {
+        Authenticate(_ownerToken);
+        var path = $"/api/expenses/{_expenseId}";
+        var fields = new
+        {
+            date = "2026-11-25",
+            supplierName = "Example Market",
+            invoiceReference = "CN-17",
+            documentType = "credit_note",
+            totalAmountCents = 11500,
+            vatAmountCents = 1500,
+            categoryCode = "4001",
+        };
+        var invalidCredit = fields with { vatAmountCents = -20000 };
+        using var rejected = await _client.PutAsJsonAsync(path + "/review", invalidCredit);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+
+        using var reviewed = await _client.PutAsJsonAsync(path + "/review", fields);
+        Assert.Equal(HttpStatusCode.NoContent, reviewed.StatusCode);
+        using var retry = await _client.PutAsJsonAsync(path + "/review", fields);
+        Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
+
+        using var ledger = await _client.GetFromJsonAsync<JsonDocument>(path);
+        Assert.Equal("credit_note", ledger!.RootElement.GetProperty("documentType").GetString());
+        Assert.Equal("CN-17", ledger.RootElement.GetProperty("invoiceReference").GetString());
+        Assert.Equal(-11500, ledger.RootElement.GetProperty("totalAmountCents").GetInt64());
+        Assert.Equal(-1500, ledger.RootElement.GetProperty("vatAmountCents").GetInt64());
+    }
+
     private void Authenticate(string token) =>
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
@@ -117,12 +157,13 @@ public sealed class ExpenseExtractionApiTests(PostgresFixture postgres) : IAsync
         PopiaConsentDate = DateTimeOffset.UtcNow,
     };
 
-    private static string Token(Profile profile, string signingKey, string issuer, string audience)
+    private static string Token(Profile profile, string signingKey, string issuer, string audience, params string[] permissions)
     {
         var jwt = new JwtSecurityToken(issuer, audience,
             [new Claim(JwtRegisteredClaimNames.Sub, profile.PublicId.ToString()),
                 new Claim("security_stamp", profile.SecurityStamp!),
-                new Claim(Role.PermissionClaimType, "images:read")],
+                new Claim(Role.PermissionClaimType, "images:read"),
+                .. permissions.Select(permission => new Claim(Role.PermissionClaimType, permission))],
             expires: DateTime.UtcNow.AddMinutes(10),
             signingCredentials: new SigningCredentials(
                 new SymmetricSecurityKey(Convert.FromBase64String(signingKey)), SecurityAlgorithms.HmacSha256));

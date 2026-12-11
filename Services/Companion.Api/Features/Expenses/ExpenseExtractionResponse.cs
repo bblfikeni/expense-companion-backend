@@ -18,4 +18,7 @@ public sealed record ExpenseExtractionResponse(
     double? VatNumberConfidence,
     double? DocumentValidityConfidence,
     bool? ReviewRequired,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    int[] FailedPages,
+    string? InvoiceReference = null,
+    string? SuggestedDocumentType = null);

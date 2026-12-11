@@ -45,7 +45,7 @@ Services never reference each other. Central package management is enabled in
 
 ```bash
 cp .env.example .env        # then edit the credentials
-docker compose up -d        # postgres, rabbitmq, seq
+docker compose --profile infra up -d # Postgres, RabbitMQ, Seq, Mailpit
 
 # Configure local API secrets in Services/Companion.Api/appsettings.Development.Local.json.
 # This file is ignored by git. Generate independent keys with:
@@ -67,72 +67,47 @@ DOTNET_ENVIRONMENT=Development dotnet run --project Services/Companion.Notificat
 Local endpoints: Postgres `localhost:5432`, RabbitMQ management
 `http://localhost:15672`, Seq `http://localhost:5341`.
 
-To run only the web container, run:
+### Run all services with Docker Compose
+
+Copy `.env.example` to `.env` and fill in the credentials. Set
+`COMPANION_API_DB` to the local Npgsql connection string using host `postgres`
+and the database credentials from `.env`. Generate independent values for
+`COMPANION_JWT_SIGNING_KEY` and `COMPANION_OTP_PEPPER` with
+`openssl rand -base64 48`. Set `COMPANION_PUBLIC_ORIGIN` to the site's canonical
+HTTPS origin before building the web image.
 
 ```bash
-docker compose -f web/compose.yml up -d --build
+git submodule update --init web
+docker compose --profile app up -d --build
 ```
 
-Only the web container is started; the API and infrastructure must be run
-separately. Open `http://localhost:3200`. The browser uses
-`COMPANION_WEB_API_URL` (default `http://localhost:8080`), not Docker's internal
-`api` hostname. Configure the external API's CORS allowed origin to the exact
-browser origin (default `http://localhost:3200`). Set `COMPANION_WEB_PORT` and
-`COMPANION_WEB_API_URL` in the environment as needed. Vite embeds the API URL, mock-mode flag and
-Google client ID at build time, so rebuild with `--build` after changing them.
-Google client IDs are public; do not put secrets in frontend build arguments.
-The default infrastructure-only `docker compose up -d` remains unchanged.
+The `app` profile starts Postgres, RabbitMQ, Seq, Mailpit, the API, the web
+client, and the extraction, notification, realtime, reporting and scheduler
+services. The API applies local database migrations on startup. Open
+`http://localhost:3200` for the web client and `http://localhost:8080/health`
+for API health. The browser uses `COMPANION_WEB_API_URL`, which defaults to the
+published API URL. Set `COMPANION_WEB_ORIGIN` to override the API's default CORS
+origin. Rebuild the web image after changing its API URL, Google client ID,
+mock-mode flag or canonical origin.
 
-### Standalone API and extraction containers
+Use `docker compose --profile app up -d --build web` to run just the web
+container. Point `COMPANION_WEB_API_URL` to an API the browser can reach.
+For Google sign-in, set `COMPANION_GOOGLE_CLIENT_ID` and register the browser
+origin as an authorized JavaScript origin in Google Cloud.
 
-The API and extraction service also have independent Compose files. Both build
-from the repository root and connect to externally managed PostgreSQL and
-RabbitMQ services; neither Compose file starts or configures those dependencies.
-From the repository root, provide the API connection strings and secrets in the
-environment (or a git-ignored `.env` file), then start the gateway:
-
-```bash
-COMPANION_API_DB='Host=host.docker.internal;Port=5432;Database=companion;Username=companion;Password=YOUR_PASSWORD' \
-COMPANION_API_RABBITMQ='host=host.docker.internal;username=companion;password=YOUR_PASSWORD' \
-COMPANION_JWT_SIGNING_KEY='YOUR_RANDOM_SIGNING_KEY' \
-COMPANION_OTP_PEPPER='YOUR_RANDOM_OTP_PEPPER' \
-COMPANION_WEB_ORIGIN='https://your-web-origin.example' \
-docker compose -f Services/Companion.Api/compose.yml up -d --build
-```
-
-The API binds to `127.0.0.1:8080` by default (`COMPANION_API_PORT` overrides the
-host port), checks the existing schema, and exposes `/health`. The database
-owner applies migrations before startup. The API mounts the production JSON
-settings at `/app/secrets.json`; `COMPANION_API_SECRETS_FILE` can override the
-default `secrets/deployment-api.json`. Set `COMPANION_WEB_ORIGIN` to the exact
-browser-facing HTTPS origin. Container-to-host URLs vary by Docker platform; use
-`host.docker.internal` where supported or provide another address reachable
-from the container.
-
-# Google OAuth (required for Google sign-in)
-# Get from https://console.cloud.google.com/apis/credentials
-# Set `COMPANION_GOOGLE_CLIENT_ID` in the API app settings or `.env` file.
-# The web client must have its origin whitelisted as an authorised JavaScript origin.
-
-The extraction image includes Tesseract and the English and Afrikaans language
-data. Its standalone Compose service defaults to `Extraction:Enabled=false` and
-does not connect to either dependency while disabled. To start that disabled
-service:
+Local extraction processing defaults to disabled. Apply the API migrations,
+provision the extraction role with `infra/sql/extraction-role.sql`, then set
+`COMPANION_EXTRACTION_DB` and `COMPANION_EXTRACTION_ENABLED=true` to enable it.
+To verify the bundled English and Afrikaans Tesseract data, run:
 
 ```bash
-docker compose -f Services/Companion.Extraction/compose.yml up -d --build
-```
-
-To configure an intentional extraction deployment, provide
-`COMPANION_EXTRACTION_DB` and `COMPANION_EXTRACTION_RABBITMQ`; set
-`COMPANION_EXTRACTION_ENABLED=true` only after database access, broker routing,
-and the consumer deployment have been arranged. Do not put credentials in the
-Compose file or image. Verify the bundled language data with:
-
-```bash
-docker compose -f Services/Companion.Extraction/compose.yml run --rm \
+docker compose --profile app run --rm --build --no-deps \
   --entrypoint tesseract extraction --list-langs
 ```
+
+Local notification email delivery defaults to disabled. To enable Resend
+delivery, set `COMPANION_NOTIFICATION_EMAIL_ENABLED=true`,
+`COMPANION_RESEND_API_KEY` and `COMPANION_RESEND_FROM`.
 
 ### Shared infrastructure deployment
 
@@ -140,12 +115,13 @@ Run these commands from the repository root on the deployment host. Install GNU
 Make, Docker with the Compose plugin, Python 3, and curl. `DOCKER` can point to
 an alternate Docker executable. Use `DOCKER_CONTEXT` to select a named context.
 Confirm the Docker context and port availability before deploying. The Makefile
-uses `docker-compose.apps.yml` and the separate project name `companion-shared`.
+uses the `shared` and `stubs` profiles in `docker-compose.yml` with the project
+name `companion-shared`.
 To override the project name, choose a unique name beginning with `companion-`.
 
 The ICT Tender Platform Compose configuration derives the network names
 `ict-tender-prod_backend-net` and `ict-tender-prod_frontend-net`. Confirm the
-actual names on the deployment host. The app Compose file references them as
+actual names on the deployment host. The shared deployment references them as
 external networks. Override them with `COMPANION_BACKEND_NETWORK` and
 `COMPANION_FRONTEND_NETWORK`. PostgreSQL and RabbitMQ are on the backend network
 in the ICT configuration. Supply the actual host, port, TLS options and
@@ -199,7 +175,7 @@ containing `$`.
 
 For public search indexing and proxy/CDN checks see `docs/seo-audit.md`. The web
 deployment uses the existing external frontend network; the build-time origin and
-runtime key are passed through `docker-compose.apps.yml`. Changing the origin
+runtime key are passed through `docker-compose.yml`. Changing the origin
 requires rebuilding, while changing the key requires recreating the service.
 
 After Compose starts the selected containers, deployment waits for their health
@@ -311,8 +287,8 @@ dedicated `companion-dev-mail` virtual host. On a local Docker Compose broker, c
 the virtual host and grant the local RabbitMQ user access.
 
 ```bash
-docker compose exec rabbitmq rabbitmqctl add_vhost companion-dev-mail
-docker compose exec rabbitmq rabbitmqctl set_permissions -p companion-dev-mail YOUR_RABBITMQ_USER '.*' '.*' '.*'
+docker compose --profile infra exec rabbitmq rabbitmqctl add_vhost companion-dev-mail
+docker compose --profile infra exec rabbitmq rabbitmqctl set_permissions -p companion-dev-mail YOUR_RABBITMQ_USER '.*' '.*' '.*'
 ```
 
 Set `virtualHost=companion-dev-mail` in `RabbitMq:ConnectionString` for the local API
