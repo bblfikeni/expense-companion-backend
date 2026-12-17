@@ -8,6 +8,8 @@ namespace Companion.Data;
 /// </summary>
 public sealed class OtpOptions
 {
+    public string? Pepper { get; set; }
+
     /// <summary>How long a code stays valid, in minutes. Default 10.</summary>
     public int ExpiresInMinutes { get; set; } = 10;
 

@@ -4,6 +4,8 @@ namespace Companion.Api.Features.Billing;
 
 internal sealed class PayfastOptions
 {
+    public const string SectionName = "Payfast";
+
     public bool Enabled { get; set; }
     public bool Sandbox { get; set; } = true;
     public string MerchantId { get; set; } = "";
@@ -15,6 +17,7 @@ internal sealed class PayfastOptions
     public int MonthlyAmountCents { get; set; }
     public int AnnualAmountCents { get; set; }
     public string[] NotificationNetworks { get; set; } = [];
+    public string[]? TrustedProxies { get; set; }
     public int CheckoutTtlMinutes { get; set; } = 30;
     public Guid[] ReconcilerProfileIds { get; set; } = [];
 

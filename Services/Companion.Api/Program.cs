@@ -1,4 +1,3 @@
-using System.Net;
 using Companion.Configuration;
 using System.Security.Claims;
 using Companion.Api.Dtos;
@@ -43,7 +42,9 @@ try
 #if !DEBUG
     builder.Configuration.AddEnvironmentSecrets(builder.Environment);
 #endif
-    var payfast = builder.Configuration.GetSection("Payfast").Get<PayfastOptions>() ?? new PayfastOptions();
+    builder.Configuration.ValidateCompanionLogging();
+    builder.Configuration.ValidateCompanionAllowedHosts();
+    var payfast = builder.Configuration.GetSection(PayfastOptions.SectionName).Get<PayfastOptions>() ?? new PayfastOptions();
     payfast.Validate();
     builder.Services.AddHttpClient(PayfastEndpoints.ConfirmationClient, client => client.Timeout = TimeSpan.FromSeconds(8))
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
@@ -56,18 +57,8 @@ try
             options.Retry.Delay = TimeSpan.FromMilliseconds(200);
             options.Retry.UseJitter = true;
         });
-    var proxyAddresses = builder.Configuration["ReverseProxy:TrustedProxyAddresses"];
-    var proxySettings = string.IsNullOrWhiteSpace(proxyAddresses)
-        ? builder.Configuration.GetSection("ReverseProxy:TrustedProxies").Get<string[]>()
-          ?? builder.Configuration.GetSection("Payfast:TrustedProxies").Get<string[]>() ?? []
-        : proxyAddresses.Split(',', StringSplitOptions.TrimEntries);
-    var trustedProxies = new List<IPAddress>();
-    foreach (var address in proxySettings)
-    {
-        if (!IPAddress.TryParse(address, out var ip))
-            throw new InvalidOperationException("ReverseProxy trusted proxy settings must contain only exact proxy IP addresses.");
-        trustedProxies.Add(ip);
-    }
+    var reverseProxy = builder.Configuration.GetSection(ReverseProxyOptions.SectionName).Get<ReverseProxyOptions>() ?? new ReverseProxyOptions();
+    var trustedProxies = reverseProxy.GetTrustedProxies(payfast.TrustedProxies);
     if (trustedProxies.Count > 0)
         builder.Services.Configure<ForwardedHeadersOptions>(options =>
         {
@@ -86,11 +77,12 @@ try
             .MinimumLevel.Override("Microsoft.AspNetCore.Hosting.Diagnostics", LogEventLevel.Warning)
             .WriteTo.Console();
 
-        var seqUrl = context.Configuration["Seq:ServerUrl"];
-        if (!string.IsNullOrWhiteSpace(seqUrl))
+        var seq = context.Configuration.GetSection(SeqOptions.SectionName).Get<SeqOptions>();
+        seq?.Validate();
+        if (seq is not null && !string.IsNullOrWhiteSpace(seq.ServerUrl))
             logger.WriteTo.Logger(requestLogs => requestLogs
                 .Filter.ByIncludingOnly(Matching.FromSource<RequestTrackingMiddleware>())
-                .WriteTo.Seq(seqUrl, apiKey: context.Configuration["Seq:ApiKey"]));
+                .WriteTo.Seq(seq.ServerUrl, apiKey: seq.ApiKey));
     });
 
     builder.Services.AddOpenApi();
@@ -103,9 +95,6 @@ try
 
     // Identity is a gateway concern. Workers share the schema without it.
     builder.Services.AddCompanionIdentity();
-
-    // Auth options (binds + validates JWT signing key, registers AuthOptions singleton).
-    builder.Services.AddAuthOptions(builder.Configuration);
 
     // Authentication services: OtpService, AuthenticationService, JWT Bearer, CORS, ProblemDetails.
     builder.Services.AddAuthenticationServices(builder.Configuration, builder.Environment);
@@ -122,10 +111,17 @@ try
     });
     builder.Services.AddAuthRateLimiting();
     builder.Services.AddRateLimiter(options => options.AddPolicy<string, ContactRateLimitPolicy>(ContactEndpoints.RateLimitPolicy));
-    builder.Services.AddSingleton(new ContactDelivery(builder.Configuration["Contact:Recipient"],
-        builder.Configuration["Contact:EncryptionKey"]));
+    var contact = builder.Configuration.GetSection(ContactOptions.SectionName).Get<ContactOptions>() ?? new ContactOptions();
+    var contactDelivery = new ContactDelivery(contact.Recipient, contact.EncryptionKey);
+    if (contactDelivery.Recipient is not null && contact.RequireForwardedClientAddress && trustedProxies.Count == 0)
+        throw new InvalidOperationException("Contact:RequireForwardedClientAddress requires at least one trusted reverse proxy.");
+    builder.Services.AddSingleton(contactDelivery);
+    var images = builder.Configuration.GetSection(ImageOptions.SectionName).Get<ImageOptions>() ?? new ImageOptions();
+    images.Validate();
+    var database = builder.Configuration.GetSection(DatabaseStartupOptions.SectionName).Get<DatabaseStartupOptions>() ?? new DatabaseStartupOptions();
 
     var app = builder.Build();
+    app.Services.ValidateCompanionMessaging();
 
     if (checkRabbitMq)
     {
@@ -134,21 +130,20 @@ try
     }
 
     // The shared deployment requires a schema provisioned by the database owner.
-    if (builder.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
+    if (database.ApplyMigrationsOnStartup)
         await app.ApplyCompanionMigrationsAsync();
     else
         await app.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1);
 
-    var requireForwardedContactClient = builder.Configuration.GetValue<bool>("Contact:RequireForwardedClientAddress");
     app.UseMiddleware<RequestTrackingMiddleware>();
-    if (requireForwardedContactClient) app.Use(ContactEndpoints.CaptureOriginalPeerAsync);
+    if (contact.RequireForwardedClientAddress) app.Use(ContactEndpoints.CaptureOriginalPeerAsync);
     if (trustedProxies.Count > 0) app.UseForwardedHeaders();
     app.UseExceptionHandler();
     app.UseRouting();
     app.MapOpenApi();
     app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Companion.Api v1"));
     app.UseCors("companion-web");
-    if (requireForwardedContactClient) app.Use(ContactEndpoints.RequireForwardedClientAsync);
+    if (contact.RequireForwardedClientAddress) app.Use(ContactEndpoints.RequireForwardedClientAsync);
     app.UseRateLimiter();
     app.UseAuthentication();
     app.UseAuthorization();
@@ -162,7 +157,7 @@ try
     app.MapExpenseCaptureEndpoints();
     app.MapExpenseExtractionEndpoints();
     app.MapWorkspaceExpenseEndpoints();
-    app.MapImageEndpoints(builder.Configuration);
+    app.MapImageEndpoints(images);
 
     app.MapGet("/api/profile",
         async (Guid profilePublicId, ClaimsPrincipal user, IAuthenticationService auth, CancellationToken ct) =>

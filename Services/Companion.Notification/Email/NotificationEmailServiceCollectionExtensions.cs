@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Mail;
 using Companion.Messaging;
-using EasyNetQ.ConnectionString;
+using EasyNetQ;
 using Microsoft.Extensions.Options;
 
 namespace Companion.Notification;
@@ -14,16 +14,25 @@ public static class NotificationEmailServiceCollectionExtensions
         this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         services.AddSingleton<TimeProvider>(TimeProvider.System);
-        if (!configuration.GetValue("Channels:Email:Enabled", true))
+        var email = configuration.GetSection(EmailChannelOptions.SectionName).Get<EmailChannelOptions>() ?? new EmailChannelOptions();
+        if (!email.Enabled)
             return services;
 
-        var pickupPath = configuration["Channels:Email:PickupDirectory"];
+        var pickupPath = email.PickupDirectory;
         if (!string.IsNullOrWhiteSpace(pickupPath))
         {
             if (!environment.IsDevelopment())
                 throw new InvalidOperationException("Channels:Email:PickupDirectory is supported only in Development.");
 
-            var directory = Path.GetFullPath(pickupPath, environment.ContentRootPath);
+            string directory;
+            try
+            {
+                directory = Path.GetFullPath(pickupPath, environment.ContentRootPath);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new InvalidOperationException("Channels:Email:PickupDirectory must be a valid directory path.");
+            }
             services.AddSingleton<INotificationSender>(provider =>
             {
                 ValidateEmailBroker(provider, pickup: true);
@@ -65,8 +74,7 @@ public static class NotificationEmailServiceCollectionExtensions
 
     private static void ValidateEmailBroker(IServiceProvider provider, bool pickup)
     {
-        var options = provider.GetRequiredService<CompanionMessagingOptions>();
-        var connection = provider.GetRequiredService<IConnectionStringParser>().Parse(options.ConnectionString);
+        var connection = provider.GetRequiredService<ConnectionConfiguration>();
         if (pickup)
         {
             if (connection.VirtualHost != PickupVirtualHost ||

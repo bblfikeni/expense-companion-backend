@@ -1,7 +1,12 @@
+using Companion.Api.Options;
 using Companion.Configuration;
+using Companion.Messaging;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Companion.Api.Tests;
 
@@ -16,6 +21,119 @@ public sealed class ConfigurationTests : IDisposable
         _files = new PhysicalFileProvider(_contentRoot);
         File.WriteAllText(Path.Combine(_contentRoot, "appsettings.json"),
             """{"Layered":"base","BaseOnly":"fallback","EnvWins":"base","CliWins":"base"}""");
+    }
+
+    [Theory]
+    [InlineData("Logging:LogLevel:Default", "invalid-level")]
+    [InlineData("Logging:Console:LogLevel:Microsoft", "99")]
+    public void LoggingValidation_RejectsInvalidDefaultAndProviderLevels(string key, string value)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [key] = value,
+        }).Build();
+
+        var error = Assert.Throws<InvalidOperationException>(configuration.ValidateCompanionLogging);
+        Assert.Contains(key, error.Message);
+    }
+
+    [Fact]
+    public void AllowedHostsValidation_RejectsUrl()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = "https://example.test",
+        }).Build();
+
+        Assert.Contains("AllowedHosts", Assert.Throws<InvalidOperationException>(configuration.ValidateCompanionAllowedHosts).Message);
+    }
+
+    [Fact]
+    public void PostgresValidation_RejectsMalformedConnectionStringWithoutLoggingCredentials()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:CompanionDb"] = "Host=localhost;Password=test-private-value;Port=invalid",
+        }).Build();
+
+        var error = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddCompanionPostgres(configuration));
+        Assert.Contains("ConnectionStrings:CompanionDb", error.Message);
+        Assert.DoesNotContain("test-private-value", error.ToString());
+    }
+
+    [Theory]
+    [InlineData("host=localhost;password=test-private-value;port=invalid", null, "RabbitMq:ConnectionString")]
+    [InlineData("host=localhost;virtualHost=unexpected", "companion", "Companion-only virtual host")]
+    public void RabbitMqValidation_RejectsInvalidConfigurationWithoutLoggingCredentials(
+        string connectionString, string? virtualHost, string setting)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RabbitMq:ConnectionString"] = connectionString,
+            ["RabbitMq:RequiredVirtualHost"] = virtualHost,
+        });
+        builder.Services.AddCompanionMessaging(builder.Configuration);
+        using var host = builder.Build();
+
+        var error = Assert.Throws<InvalidOperationException>(host.Services.ValidateCompanionMessaging);
+        Assert.Contains(setting, error.Message);
+        Assert.DoesNotContain("test-private-value", error.ToString());
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5173", true)]
+    [InlineData("https://example.test/path/..", false)]
+    [InlineData("https://user:password@example.test", false)]
+    public void CorsValidation_RejectsInvalidOrigins(string origin, bool production)
+    {
+        var settings = new CorsSettings { AllowedOrigins = origin };
+
+        var error = Assert.Throws<InvalidOperationException>(() => settings.GetAllowedOrigins(production));
+        Assert.Contains("Cors:AllowedOrigins", error.Message);
+        Assert.DoesNotContain(origin, error.Message);
+    }
+
+    [Fact]
+    public void SeqValidation_RejectsCredentialsInTheServerUrl()
+    {
+        var settings = new SeqOptions { ServerUrl = "https://user:test-private-value@seq.example.test" };
+
+        var error = Assert.Throws<InvalidOperationException>(settings.Validate);
+        Assert.Contains("Seq:ServerUrl", error.Message);
+        Assert.DoesNotContain("test-private-value", error.ToString());
+    }
+
+    [Fact]
+    public void WorkerReadinessValidation_RejectsADirectory()
+    {
+        var settings = new WorkerHealthOptions { WorkerReadyFile = _contentRoot };
+
+        Assert.Contains("Health:WorkerReadyFile", Assert.Throws<InvalidOperationException>(settings.Validate).Message);
+    }
+
+    [Fact]
+    public async Task AuthRegistration_SharesTheBoundOptionsWithAuthenticationConsumers()
+    {
+        var builder = WebApplication.CreateBuilder();
+        var key = Convert.ToBase64String(new byte[32]);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Auth:Jwt:Issuer"] = "test-issuer",
+            ["Auth:Jwt:Audience"] = "test-audience",
+            ["Auth:Jwt:SigningKey"] = key,
+            ["Auth:Otps:Pepper"] = key,
+            ["Auth:Turnstile:SecretKey"] = "test-turnstile-secret",
+            ["Auth:Turnstile:RequestTimeoutSeconds"] = "4",
+            ["Cors:AllowedOrigins"] = "https://example.test",
+        });
+        builder.Services.AddAuthenticationServices(builder.Configuration, builder.Environment);
+        await using var app = builder.Build();
+
+        var auth = app.Services.GetRequiredService<IOptions<AuthOptions>>().Value;
+        Assert.Same(auth, app.Services.GetRequiredService<AuthOptions>());
+        Assert.Equal("test-turnstile-secret", auth.Turnstile.SecretKey);
+        Assert.Equal(4, auth.Turnstile.RequestTimeoutSeconds);
     }
 
     [Theory]

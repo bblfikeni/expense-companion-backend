@@ -28,6 +28,22 @@ public static class DocClassifier
     private const string DuplicateCopy = "DuplicateCopy";
     private const string NonExpenseDocument = "NonExpenseDocument";
 
+    internal static bool IsValidWordingPattern(string? pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+            return true;
+
+        try
+        {
+            _ = new Regex(pattern, PatternOptions, PatternTimeout);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     public static (string DocType, bool IsTaxInvoice, bool IsEftConfirmation, bool IsCardMachineSlip, string? CrossCheckReason)
         Classify(string ocrText, DocClassifierOptions options)
     {

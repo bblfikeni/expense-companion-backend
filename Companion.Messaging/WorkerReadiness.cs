@@ -1,10 +1,8 @@
-using Microsoft.Extensions.Configuration;
-
 namespace Companion.Messaging;
 
-public sealed class WorkerReadiness(IConfiguration configuration) : IDisposable
+public sealed class WorkerReadiness(WorkerHealthOptions options) : IDisposable
 {
-    private readonly string? path = configuration["Health:WorkerReadyFile"];
+    private readonly string? path = options.WorkerReadyFile;
     private bool marked;
 
     public WorkerReadiness MarkSubscribed()

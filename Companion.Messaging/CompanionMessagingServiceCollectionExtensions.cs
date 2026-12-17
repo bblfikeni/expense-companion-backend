@@ -14,17 +14,8 @@ public static class CompanionMessagingServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var rabbitMqSection = configuration.GetSection("RabbitMq");
-        var options = new CompanionMessagingOptions();
-        options.ConnectionString = rabbitMqSection["ConnectionString"] ?? string.Empty;
-        var pollingInterval = rabbitMqSection["OutboxPollingIntervalMilliseconds"];
-        if (pollingInterval is not null)
-        {
-            if (!int.TryParse(pollingInterval, out var pollingIntervalMilliseconds))
-                throw new InvalidOperationException(
-                    "RabbitMq:OutboxPollingIntervalMilliseconds must be a positive integer.");
-            options.OutboxPollingIntervalMilliseconds = pollingIntervalMilliseconds;
-        }
+        var options = configuration.GetSection(CompanionMessagingOptions.SectionName).Get<CompanionMessagingOptions>()
+            ?? new CompanionMessagingOptions();
 
         if (string.IsNullOrWhiteSpace(options.ConnectionString))
             throw new InvalidOperationException(
@@ -35,8 +26,8 @@ public static class CompanionMessagingServiceCollectionExtensions
         services.AddSingleton(options);
         services.AddEasyNetQ(sp =>
         {
-            var connection = sp.GetRequiredService<IConnectionStringParser>().Parse(options.ConnectionString);
-            var requiredVirtualHost = rabbitMqSection["RequiredVirtualHost"];
+            var connection = ParseConnection(sp.GetRequiredService<IConnectionStringParser>(), options.ConnectionString);
+            var requiredVirtualHost = options.RequiredVirtualHost;
             if (requiredVirtualHost is not null &&
                 (string.IsNullOrWhiteSpace(requiredVirtualHost) || requiredVirtualHost is "/" or "bot" or "prod" ||
                  connection.VirtualHost != requiredVirtualHost))
@@ -52,5 +43,26 @@ public static class CompanionMessagingServiceCollectionExtensions
         services.AddSingleton<ICompanionMessageBus, EasyNetQCompanionMessageBus>();
 
         return services;
+    }
+
+    public static void ValidateCompanionMessaging(this IServiceProvider services)
+        => _ = services.GetRequiredService<ConnectionConfiguration>();
+
+    private static ConnectionConfiguration ParseConnection(IConnectionStringParser parser, string connectionString)
+    {
+        ConnectionConfiguration connection;
+        try
+        {
+            connection = parser.Parse(connectionString);
+        }
+        catch (Exception exception) when (exception is EasyNetQException or ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidOperationException("RabbitMq:ConnectionString must be a valid RabbitMQ connection string.");
+        }
+
+        if (connection.Hosts.Count == 0 || connection.Hosts.Any(endpoint => string.IsNullOrWhiteSpace(endpoint.Host)))
+            throw new InvalidOperationException("RabbitMq:ConnectionString must specify a RabbitMQ host.");
+
+        return connection;
     }
 }

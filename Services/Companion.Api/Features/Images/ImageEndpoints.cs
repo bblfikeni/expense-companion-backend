@@ -10,17 +10,13 @@ namespace Companion.Api.Features.Images;
 
 public static class ImageEndpoints
 {
-    private const int MaximumBytes = 5 * 1024 * 1024;
     private const int MultipartOverheadBytes = 64 * 1024;
 
-    public static void MapImageEndpoints(this WebApplication app, IConfiguration configuration)
+    public static void MapImageEndpoints(this WebApplication app, ImageOptions options)
     {
-        var configured = configuration.GetValue<int?>("Images:MaxBytes") ?? MaximumBytes;
-        if (configured is <= 0 or > MaximumBytes)
-            throw new InvalidOperationException("Images:MaxBytes must be between 1 and 5242880.");
-        var cacheMaxAge = configuration.GetValue<int?>("Images:CacheMaxAgeSeconds") ?? 300;
-        if (cacheMaxAge < 0)
-            throw new InvalidOperationException("Images:CacheMaxAgeSeconds must be non-negative.");
+        options.Validate();
+        var configured = options.MaxBytes;
+        var cacheMaxAge = options.CacheMaxAgeSeconds;
 
         app.MapGet("/api/images", async (Guid? before, int? limit, Guid? workspaceId, HttpContext context, IImageStore store, CancellationToken ct) =>
         {

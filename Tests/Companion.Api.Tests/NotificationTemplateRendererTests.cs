@@ -1,7 +1,6 @@
 using Companion.Events;
 using Companion.Notification;
 using Companion.Messaging;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -65,12 +64,11 @@ public sealed class NotificationTemplateRendererTests
     {
         using var directory = new TemporaryDirectory();
         var marker = Path.Combine(directory.Path, "subscribed");
-        using var configuration = (ConfigurationRoot)new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Health:WorkerReadyFile"] = marker }).Build();
+        var health = new WorkerHealthOptions { WorkerReadyFile = marker };
         var allowPasswordSubscription = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var bus = new RecordingBus(allowPasswordSubscription.Task);
         using var worker = new NotificationWorker(NullLogger<NotificationWorker>.Instance, bus, _renderer,
-            [new BlockingSender()], TimeProvider.System, new WorkerReadiness(configuration));
+            [new BlockingSender()], TimeProvider.System, new WorkerReadiness(health));
         await worker.StartAsync(default);
         try
         {

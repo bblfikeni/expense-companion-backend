@@ -16,8 +16,7 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// <summary>
 /// Registers the gateway authentication services: <see cref="OtpRepository"/>, <see cref="AuthenticationService"/>,
 /// JWT Bearer authentication, CORS and ProblemDetails. Called by <c>Companion.Api</c> only.
-/// Depends on <see cref="AuthServiceCollectionExtensions.AddAuthOptions</c> having already
-/// registered <see cref="AuthOptions"/> as a singleton.
+/// Binds and validates <see cref="AuthOptions"/> during startup.
 /// </summary>
 public static class AuthenticationServiceCollectionExtensions
 {
@@ -29,10 +28,14 @@ public static class AuthenticationServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
+        var auth = configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+        var signingKey = ValidateAuthOptions(auth);
+        services.AddSingleton(auth);
+        services.AddSingleton<IOptions<AuthOptions>>(new OptionsWrapper<AuthOptions>(auth));
         services.TryAddSingleton(TimeProvider.System);
 
         // ---- OTP repository: pepper from secret config ----
-        var pepperRaw = configuration["Auth:Otps:Pepper"]
+        var pepperRaw = auth.Otps.Pepper
             ?? throw new InvalidOperationException(
                 "Auth:Otps:Pepper is required. Set a base64-encoded 32+ byte value, e.g. openssl rand -base64 48.");
 
@@ -63,11 +66,6 @@ public static class AuthenticationServiceCollectionExtensions
         services.AddHttpClient<ITurnstileValidator, TurnstileValidator>();
 
         // ---- JWT Bearer ----
-        var jwtIssuer = configuration["Auth:Jwt:Issuer"] ?? string.Empty;
-        var jwtAudience = configuration["Auth:Jwt:Audience"] ?? string.Empty;
-        var jwtSigningKey = configuration["Auth:Jwt:SigningKey"] ?? string.Empty;
-        var signingKey = Convert.FromBase64String(jwtSigningKey);
-
         services.AddAuthentication(options =>
         {
             options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -96,48 +94,21 @@ public static class AuthenticationServiceCollectionExtensions
                 ValidateIssuer = true,
                 ValidateAudience = true,
                 ValidateIssuerSigningKey = true,
-                ValidIssuer = jwtIssuer,
-                ValidAudience = jwtAudience,
+                ValidIssuer = auth.Jwt.Issuer,
+                ValidAudience = auth.Jwt.Audience,
                 IssuerSigningKey = new SymmetricSecurityKey(signingKey),
                 ClockSkew = TimeSpan.Zero,
             };
         });
 
-        // ---- CORS - comma-separated origins with production validation ----
-        var corsOriginsRaw = configuration["Cors:AllowedOrigins"]
-            ?? throw new InvalidOperationException("Cors:AllowedOrigins is required.");
-
-        // Parse comma-separated origins
-        var corsOrigins = corsOriginsRaw
-            .Split(',')
-            .Select(o => o.Trim())
-            .Where(o => !string.IsNullOrEmpty(o))
-            .ToList();
-
-        // Production CORS validation: reject origins containing localhost,
-        // 127.0.0.1, or non-HTTPS scheme
-        if (environment.IsProduction())
-        {
-            var insecureOrigins = corsOrigins
-                .Where(o => o.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
-                            o.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-                            !o.StartsWith("https://", StringComparison.Ordinal))
-                .ToList();
-
-            if (insecureOrigins.Any())
-            {
-                throw new InvalidOperationException(
-                    $"Production CORS must only use HTTPS origins. " +
-                    "The following insecure origins were found: " +
-                    string.Join(", ", insecureOrigins));
-            }
-        }
+        var cors = configuration.GetSection(CorsSettings.SectionName).Get<CorsSettings>() ?? new CorsSettings();
+        var corsOrigins = cors.GetAllowedOrigins(environment.IsProduction());
 
         services.AddCors(options =>
         {
             options.AddPolicy("companion-web", policy =>
             {
-                policy.WithOrigins(corsOrigins.ToArray())
+                policy.WithOrigins(corsOrigins)
                     .AllowCredentials()
                     .AllowAnyHeader()
                     .WithMethods("GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS")
@@ -150,60 +121,36 @@ public static class AuthenticationServiceCollectionExtensions
 
         return services;
     }
-}
 
-/// <summary>
-/// Binds <c>Auth</c> configuration section into <see cref="AuthOptions"/> and registers
-/// the configuration as a singleton so it can be injected anywhere.
-/// </summary>
-public static class AuthServiceCollectionExtensions
-{
-    public static IServiceCollection AddAuthOptions(
-        this IServiceCollection services,
-        IConfiguration configuration)
+    private static byte[] ValidateAuthOptions(AuthOptions auth)
     {
-        ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(configuration);
-
-        var auth = new AuthOptions();
-        configuration.GetSection("Auth").Bind(auth);
-
-        var rawKey = auth.Jwt.SigningKey;
-
         // Validate the JWT signing key as early as possible. A key shorter than 32 bytes
         // cannot provide the required 256-bit strength for signature validation and would
         // otherwise surface as a confusing token validation failure later.
-        byte[]? keyBytes = null;
+        const string invalidSigningKey = "Auth:Jwt:SigningKey must be base64-encoded 32+ bytes (256+ bits), e.g. a 44-character base64 string. " +
+            "Generate one with: openssl rand -base64 48.";
+        byte[] keyBytes;
         try
         {
-            keyBytes = Convert.FromBase64String(rawKey);
+            keyBytes = Convert.FromBase64String(auth.Jwt.SigningKey);
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or OverflowException)
         {
-            throw new InvalidOperationException(
-                "Auth:Jwt:SigningKey must be base64-encoded 32+ bytes (256+ bits), e.g. a 44-character base64 string. " +
-                "Generate one with: openssl rand -base64 48.");
+            throw new InvalidOperationException(invalidSigningKey);
         }
 
-        if (keyBytes is null || keyBytes.Length < 32)
-        {
-            throw new InvalidOperationException(
-                "Auth:Jwt:SigningKey must be base64-encoded 32+ bytes (256+ bits), e.g. a 44-character base64 string. " +
-                "Generate one with: openssl rand -base64 48.");
-        }
+        if (keyBytes.Length < 32)
+            throw new InvalidOperationException(invalidSigningKey);
 
         if (string.IsNullOrWhiteSpace(auth.Jwt.Issuer) || string.IsNullOrWhiteSpace(auth.Jwt.Audience))
             throw new InvalidOperationException("Auth:Jwt:Issuer and Auth:Jwt:Audience are required.");
         if (auth.Otps.ExpiresInMinutes <= 0 || auth.Otps.MaxAttempts <= 0 || auth.Otps.ResendCooldownInSeconds < 0)
-            throw new InvalidOperationException("OTP expiry and attempt limit must be positive; cooldown must be nonnegative.");
+            throw new InvalidOperationException("Auth:Otps requires positive expiry and attempt limits and a nonnegative resend cooldown.");
+        if (auth.Turnstile.RequestTimeoutSeconds <= 0)
+            throw new InvalidOperationException("Auth:Turnstile:RequestTimeoutSeconds must be positive.");
+        if (!double.IsFinite(auth.Turnstile.ScoreThreshold) || auth.Turnstile.ScoreThreshold is < 0 or > 1)
+            throw new InvalidOperationException("Auth:Turnstile:ScoreThreshold must be between 0 and 1.");
 
-        services.AddSingleton(auth);
-        services.Configure<AuthOptions>(options =>
-        {
-            options.Jwt = auth.Jwt;
-            options.Otps = auth.Otps;
-            options.Google = auth.Google;
-        });
-        return services;
+        return keyBytes;
     }
 }

@@ -1,6 +1,8 @@
 using Companion.Configuration;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddCompanionAppSettings(builder.Environment);
+builder.Configuration.ValidateCompanionLogging();
+builder.Configuration.ValidateCompanionAllowedHosts();
 
 builder.Services.AddOpenApi();
 

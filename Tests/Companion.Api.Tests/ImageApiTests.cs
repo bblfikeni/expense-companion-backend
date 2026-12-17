@@ -531,10 +531,8 @@ public sealed class ImageApiTests(PostgresFixture postgres) : IAsyncLifetime
     [Fact]
     public void NegativeCacheAgeIsRejected()
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.Configuration["Images:CacheMaxAgeSeconds"] = "-1";
-        var app = builder.Build();
-        Assert.Throws<InvalidOperationException>(() => app.MapImageEndpoints(builder.Configuration));
+        var app = WebApplication.CreateBuilder().Build();
+        Assert.Throws<InvalidOperationException>(() => app.MapImageEndpoints(new ImageOptions { CacheMaxAgeSeconds = -1 }));
     }
 
     private sealed class CaptureLogs : ILoggerProvider, ILogger

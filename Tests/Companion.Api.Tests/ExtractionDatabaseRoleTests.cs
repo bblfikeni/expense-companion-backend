@@ -108,8 +108,11 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         // Deployment uses a schema prepared from the checked-in migrations.
         await db.Database.MigrateAsync(db.Database.GetMigrations().Last());
         var restrictedConnection = await ConfigureExtractionRoleAsync(adminConnection, role);
-        var probe = new ExtractionDatabaseProbe(new ExtractionAccessRepository(host.Services.GetRequiredService<PostgresResilience>()));
-        Assert.Equal(0, await probe.CheckAsync(restrictedConnection));
+        using var workerHost = CompanionHosts.Build(restrictedConnection);
+        var probe = new ExtractionDatabaseProbe(new ExtractionAccessRepository(
+            workerHost.Services.GetRequiredService<IDbContextFactory<CompanionDbContext>>(),
+            workerHost.Services.GetRequiredService<PostgresResilience>()));
+        Assert.Equal(0, await probe.CheckAsync());
 
         await using var connection = new NpgsqlConnection(adminConnection);
         await connection.OpenAsync();
@@ -118,7 +121,7 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         await revoke.ExecuteNonQueryAsync();
         await using var restricted = new NpgsqlConnection(restrictedConnection);
         await restricted.OpenAsync();
-        Assert.Equal(1, await probe.CheckAsync(restrictedConnection));
+        Assert.Equal(1, await probe.CheckAsync());
     }
 
     private static async Task<string> ConfigureExtractionRoleAsync(string adminConnection, string role)

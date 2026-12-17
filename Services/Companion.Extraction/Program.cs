@@ -18,14 +18,16 @@ internal static class Program
         using var host = builder.Build();
         var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Companion.Extraction");
         var enabled = host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.Enabled;
+        if (enabled)
+            host.Services.ValidateCompanionMessaging();
+
         if (checkPostgres || checkRabbitMq)
         {
             if (!enabled)
                 return 1;
 
             return checkPostgres
-                ? await host.Services.GetRequiredService<ExtractionDatabaseProbe>()
-                    .CheckAsync(builder.Configuration.GetConnectionString("ExtractionDb")!)
+                ? await host.Services.GetRequiredService<ExtractionDatabaseProbe>().CheckAsync()
                 : await CompanionDependencyProbe.CheckRabbitMqAsync(host.Services);
         }
 
@@ -39,22 +41,14 @@ internal static class Program
     internal static void Configure(HostApplicationBuilder builder)
     {
         builder.Configuration.AddCompanionAppSettings(builder.Environment);
+        builder.Configuration.ValidateCompanionLogging();
 
-        var extractionEnabled = builder.Configuration.GetValue("Extraction:Enabled", false);
-        var extractionOptions = builder.Services.AddOptions<ExtractionOptions>()
-            .Bind(builder.Configuration.GetSection("Extraction"));
-        if (extractionEnabled)
+        var section = builder.Configuration.GetSection(ExtractionOptions.SectionName);
+        var extraction = section.Get<ExtractionOptions>() ?? new ExtractionOptions();
+        builder.Services.AddSingleton<IValidateOptions<ExtractionOptions>, ExtractionOptionsValidator>();
+        builder.Services.AddOptions<ExtractionOptions>().Bind(section).ValidateOnStart();
+        if (extraction.Enabled)
         {
-            extractionOptions
-                .Validate(options => ExtractionOptions.HasCompatibleImageLimit(options.MaxImagesPerExpense),
-                    $"Extraction:MaxImagesPerExpense must equal the gateway limit of {ExtractionOptions.ApiMaximumImagesPerExpense}.")
-                .Validate(options => options.MessageTimeoutSeconds is > 0 and <= ExtractionOptions.MaxMessageTimeoutSeconds &&
-                                     options.OcrTimeoutSeconds is > 0 and <= 4_294_967 &&
-                                     options.OcrMaxConcurrency > 0 &&
-                                     options.OcrPageSegmentationMode is >= 0 and <= 13 &&
-                                     !string.IsNullOrWhiteSpace(options.OcrExecutablePath),
-                    "Extraction requires positive timeouts and concurrency, a Tesseract executable, and a page segmentation mode between 0 and 13.")
-                .ValidateOnStart();
             builder.Services.AddCompanionPostgres(builder.Configuration, connectionStringName: "ExtractionDb");
             builder.Services.AddSingleton<ExtractionAccessRepository>();
             builder.Services.AddSingleton<ExtractionDatabaseProbe>();
@@ -64,6 +58,9 @@ internal static class Program
             builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
             builder.Services.AddSingleton<ReceiptExtractionProcessor>();
             builder.Services.AddSingleton<IReceiptExtractionProcessor>(sp => sp.GetRequiredService<ReceiptExtractionProcessor>());
+            var health = builder.Configuration.GetSection(WorkerHealthOptions.SectionName).Get<WorkerHealthOptions>() ?? new WorkerHealthOptions();
+            health.Validate();
+            builder.Services.AddSingleton(health);
             builder.Services.AddSingleton<WorkerReadiness>();
             builder.Services.AddHostedService<ExtractionWorker>();
             builder.Services.AddHostedService<ReceiptRecoveryWorker>();

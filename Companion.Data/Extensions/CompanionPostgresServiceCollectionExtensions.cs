@@ -4,6 +4,7 @@ using Companion.Core.Interfaces;
 using Companion.Data.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -31,7 +32,9 @@ public static class CompanionPostgresServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var connectionString = configuration.GetConnectionString(connectionStringName);
+        var connectionStrings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        configuration.GetSection("ConnectionStrings").Bind(connectionStrings);
+        connectionStrings.TryGetValue(connectionStringName, out var connectionString);
 
         // Fail at startup with an actionable message. Without this the first request
         // would surface a bare Npgsql "connection string not specified" instead.
@@ -43,8 +46,10 @@ public static class CompanionPostgresServiceCollectionExtensions
                 $"or override it with the 'ConnectionStrings__{connectionStringName.Replace(":", "__")}' environment variable.");
         }
 
+        ValidateConnectionString(connectionStringName, connectionString);
         var postgresOptions = new CompanionPostgresOptions();
         configure?.Invoke(postgresOptions);
+        postgresOptions.Validate();
 
         services.AddSingleton(postgresOptions);
         services.AddSingleton<PostgresResilience>();
@@ -76,5 +81,21 @@ public static class CompanionPostgresServiceCollectionExtensions
             .AddNpgSql(connectionString, name: PostgresHealthCheckName);
 
         return services;
+    }
+
+    private static void ValidateConnectionString(string name, string connectionString)
+    {
+        NpgsqlConnectionStringBuilder parsed;
+        try
+        {
+            parsed = new NpgsqlConnectionStringBuilder(connectionString);
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidOperationException($"ConnectionStrings:{name} must be a valid PostgreSQL connection string.");
+        }
+
+        if (string.IsNullOrWhiteSpace(parsed.Host))
+            throw new InvalidOperationException($"ConnectionStrings:{name} must specify a PostgreSQL host.");
     }
 }

@@ -66,6 +66,28 @@ public sealed class ExtractionHostTests
     }
 
     [Fact]
+    public async Task EnabledExtractionRejectsInvalidSettingsBeforeStartingWorkers()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Extraction:Enabled"] = "true",
+            ["Extraction:TaxInvoiceWordingPattern"] = "(",
+            ["Extraction:AutoQualifyThreshold"] = "NaN",
+            ["Extraction:RetryBackoffBaseSeconds"] = "-1",
+            ["ConnectionStrings:ExtractionDb"] = "Host=localhost;Database=extraction",
+            ["RabbitMq:ConnectionString"] = "host=localhost",
+        });
+        ExtractionProgram.Configure(builder);
+        using var host = builder.Build();
+
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+        Assert.Contains("Extraction:TaxInvoiceWordingPattern", exception.Message);
+        Assert.Contains("confidence thresholds", exception.Message);
+        Assert.Contains("Extraction:RetryBackoffBaseSeconds", exception.Message);
+    }
+
+    [Fact]
     public void RepositoryDefaultsKeepExtractionOffAndExplicitAppDeploymentEnablesIt()
     {
         var root = FindRepository();

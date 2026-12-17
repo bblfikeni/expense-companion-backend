@@ -27,4 +27,13 @@ public sealed class CompanionPostgresOptions
     public bool EnableSensitiveDataLogging { get; set; }
 
     public bool EnableDetailedErrors { get; set; }
+
+    internal void Validate()
+    {
+        if (CommandTimeout < TimeSpan.Zero || CommandTimeout.TotalSeconds > int.MaxValue ||
+            CommandTimeout.Ticks % TimeSpan.TicksPerSecond != 0)
+            throw new InvalidOperationException("PostgreSQL CommandTimeout must be a nonnegative whole number of seconds within the supported range.");
+        if (EnableRetryOnFailure && (MaxRetryCount < 0 || MaxRetryDelay < TimeSpan.Zero))
+            throw new InvalidOperationException("PostgreSQL MaxRetryCount and MaxRetryDelay must be nonnegative when retries are enabled.");
+    }
 }

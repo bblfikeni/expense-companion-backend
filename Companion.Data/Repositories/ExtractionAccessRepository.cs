@@ -1,8 +1,10 @@
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 namespace Companion.Data.Repositories;
 
-public sealed class ExtractionAccessRepository(PostgresResilience resilience)
+public sealed class ExtractionAccessRepository(
+    IDbContextFactory<CompanionDbContext> dbFactory, PostgresResilience resilience)
 {
     // Keep the required privileges aligned with infra/sql/extraction-role.sql.
     private const string Query = """
@@ -41,15 +43,17 @@ public sealed class ExtractionAccessRepository(PostgresResilience resilience)
             );
         """;
 
-    public async Task<bool> HasRequiredAccessAsync(string connectionString, CancellationToken ct)
+    public async Task<bool> HasRequiredAccessAsync(CancellationToken ct)
     {
         try
         {
             return await resilience.ExecuteAsync(async token =>
             {
-                await using var connection = new NpgsqlConnection(connectionString);
+                await using var db = await dbFactory.CreateDbContextAsync(token);
+                var connection = db.Database.GetDbConnection();
                 await connection.OpenAsync(token);
-                await using var command = new NpgsqlCommand(Query, connection);
+                await using var command = connection.CreateCommand();
+                command.CommandText = Query;
                 return await command.ExecuteScalarAsync(token) is true;
             }, ct);
         }

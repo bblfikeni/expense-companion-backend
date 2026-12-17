@@ -10,6 +10,7 @@ namespace Companion.Extraction.Configuration;
 [Serializable]
 public class ExtractionOptions
 {
+    public const string SectionName = "Extraction";
     public const int ApiMaximumImagesPerExpense = 10;
 
     public static bool HasCompatibleImageLimit(int maximumImages) => maximumImages == ApiMaximumImagesPerExpense;

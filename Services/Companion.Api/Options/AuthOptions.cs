@@ -8,6 +8,8 @@ namespace Companion.Api.Options;
 /// </summary>
 public sealed class AuthOptions
 {
+    public const string SectionName = "Auth";
+
     /// <summary>Optional Google OAuth configuration. A blank client ID disables Google sign-in.</summary>
     public GoogleOptions Google { get; set; } = new();
 
