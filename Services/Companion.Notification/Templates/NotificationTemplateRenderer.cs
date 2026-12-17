@@ -1,10 +1,14 @@
 using System.Globalization;
 using System.Net;
+using Companion.Core.Contact;
 using Companion.Events;
 
 namespace Companion.Notification;
 
-public sealed record RenderedNotification(string Recipient, string Subject, string HtmlBody, string TextBody);
+public sealed record RenderedNotification(string Recipient, string Subject, string HtmlBody, string TextBody)
+{
+    public string? ReplyTo { get; init; }
+}
 
 public sealed class NotificationTemplateRenderer
 {
@@ -30,6 +34,24 @@ public sealed class NotificationTemplateRenderer
             "PasswordResetRequested.txt",
             request.OtpCode,
             request.ExpiresAtUtc);
+
+    public RenderedNotification RenderContact(string recipient, Guid eventId, ContactMessage contact)
+    {
+        var html = $"""
+            <h1>New contact message</h1>
+            <p>Reference: {eventId:D}</p>
+            <p>From: {WebUtility.HtmlEncode(contact.Name)} ({WebUtility.HtmlEncode(contact.Email)})</p>
+            <p>{WebUtility.HtmlEncode(contact.Message).ReplaceLineEndings("<br>")}</p>
+            """;
+        var text = $"""
+            New contact message
+            Reference: {eventId:D}
+            From: {contact.Name} ({contact.Email})
+
+            {contact.Message}
+            """;
+        return new RenderedNotification(recipient, "New contact message", html, text) { ReplyTo = contact.Email };
+    }
 
     private RenderedNotification Render(
         string recipient,

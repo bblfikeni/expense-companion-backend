@@ -13,6 +13,8 @@ internal sealed class DevelopmentEmailPickupSender(string pickupDirectory) : INo
         using var message = new MailMessage(
             "Expense Companion <auth@companion.test>", notification.Recipient, notification.Subject, notification.TextBody);
         message.Headers.Add("X-Companion-Event-Id", eventId.ToString("D"));
+        if (notification.ReplyTo is { } replyTo)
+            message.ReplyToList.Add(replyTo);
         message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(
             notification.HtmlBody, Encoding.UTF8, MediaTypeNames.Text.Html));
 

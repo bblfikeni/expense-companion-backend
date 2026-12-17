@@ -1,3 +1,4 @@
+using Companion.Data.Repositories;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -73,9 +74,9 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
-        var worker = new ReceiptRecoveryWorker(factory, processor, bus, TimeProvider.System, settings,
+        var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
         await worker.StartAsync(CancellationToken.None);
         try
@@ -156,11 +157,11 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new BlockingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
-        var first = new ReceiptRecoveryWorker(factory, processor, bus, TimeProvider.System, settings,
+        var first = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
-        var second = new ReceiptRecoveryWorker(factory, processor, bus, TimeProvider.System, settings,
+        var second = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
         await first.SweepOnceAsync(CancellationToken.None);
         Assert.Equal(0, ocr.Calls);
@@ -235,10 +236,10 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
-        var worker = new ReceiptRecoveryWorker(factory, processor, bus, TimeProvider.System, settings,
+        var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
         await worker.SweepOnceAsync(CancellationToken.None);
 
@@ -274,9 +275,9 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         var ocr = new FailOnceOcr();
         var clock = new TestClock(DateTimeOffset.UtcNow);
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, clock, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, clock, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus();
-        var worker = new ReceiptRecoveryWorker(factory, processor, bus, clock, settings,
+        var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, clock, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await worker.SweepOnceAsync(watchdog.Token);
@@ -339,9 +340,9 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
-        var worker = new ReceiptRecoveryWorker(factory, processor, bus, TimeProvider.System, settings,
+        var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
         await worker.SweepOnceAsync(CancellationToken.None);
         await using (var db = await factory.CreateDbContextAsync())

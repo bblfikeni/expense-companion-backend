@@ -67,6 +67,12 @@ DOTNET_ENVIRONMENT=Development dotnet run --project Services/Companion.Notificat
 Local endpoints: Postgres `localhost:5432`, RabbitMQ management
 `http://localhost:15672`, Seq `http://localhost:5341`.
 
+The API writes one request tracking event when each request in its HTTP pipeline
+finishes. Search Seq for `SourceContext = 'Companion.Api.Middleware.RequestTrackingMiddleware'`
+and filter by `CorrelationId`, `RoutePattern`, `StatusCode`, or `Outcome`. Use the
+response's `X-Correlation-Id` to look up a request. Records use route templates
+and omit raw URLs, query strings, request bodies, and incoming headers.
+
 ### Run all services with Docker Compose
 
 Copy `.env.example` to `.env` and fill in the credentials. Set
@@ -108,6 +114,32 @@ docker compose --profile app run --rm --build --no-deps \
 Local notification email delivery defaults to disabled. To enable Resend
 delivery, set `COMPANION_NOTIFICATION_EMAIL_ENABLED=true`,
 `COMPANION_RESEND_API_KEY` and `COMPANION_RESEND_FROM`.
+
+The public `/contact` form queues messages for the notification worker. Set
+`COMPANION_CONTACT_RECIPIENT` to the support inbox and generate a dedicated
+`COMPANION_CONTACT_ENCRYPTION_KEY` with `openssl rand -base64 32`. Put both values
+in `.env` for local Compose or `secrets/deployment.env` for shared deployment.
+For local `dotnet run`, set the same `Contact:Recipient` and `Contact:EncryptionKey`
+in the ignored development settings of both the API and notification worker.
+Contact delivery uses the configured email provider or development pickup. The
+API returns a reference when the message is queued, and the worker sends it to
+the support inbox with the submitter's email as the reply address. Reusing the
+same submission ID returns the original reference. Support can look up the
+reference in `outbox_messages.event_id` and check `published_at` or `failed_at`.
+Shared deployments must apply the outbox event ID migration before starting the
+updated API. Drain pending contact messages before rotating the shared key.
+
+When running the notification worker with `DOTNET_ENVIRONMENT=Development`,
+Discord settings come from `Services/Companion.Notification/appsettings.Development.json`.
+Put the webhook URL and any bot token in the `Discord` section of the ignored
+`appsettings.Development.Local.json` beside it. Set `Mode` to `Enabled` there
+to post a status update to the development webhook after the email provider
+accepts a notification. Discord updates contain the service name, subject and
+event ID. The worker validates the webhook URL at startup when Discord is
+enabled. It queues reports in memory and sends them independently of email
+delivery. When the queue fills, it discards new reports and logs their event
+IDs. Pending reports can be lost if the worker stops before the queue drains.
+Discord rate limits allow up to three attempts per report.
 
 ### Shared infrastructure deployment
 
@@ -155,11 +187,13 @@ containing `$`.
 | `COMPANION_RABBITMQ_VHOST` | API, Extraction, Notification | Exact name of the pre-provisioned Companion-only vhost |
 | `COMPANION_JWT_SIGNING_KEY`, `COMPANION_OTP_PEPPER` | API | Independent Base64 secrets, each decoding to at least 32 bytes |
 | `COMPANION_API_SECRETS_FILE` | API | Production JSON configuration, default `secrets/deployment-api.json`. Use `{}` if all settings come from the environment. The API container's non-root user needs read access to the file. Compose mounts it read-only. |
+| `Seq:ServerUrl`, `Seq:ApiKey` | API, optional | Set these in the API JSON secrets file to forward request records to a reachable Seq instance. The API also logs requests to the console. |
 | `COMPANION_WEB_ORIGIN` | API | Exact browser-facing HTTPS web origin for CORS |
 | `COMPANION_WEB_API_URL` | Web | Browser-facing HTTPS API base URL, baked into the web build |
 | `COMPANION_PUBLIC_ORIGIN` | Web SEO | Required canonical HTTPS origin without a path; baked into the web build. Deployment and image builds reject a missing or invalid value. Rebuild when it changes. |
 | `INDEXNOW_KEY` | Web, optional | Runtime IndexNow key (8–128 ASCII letters, digits or hyphens); keep the actual value in the private environment file. |
 | `COMPANION_RESEND_API_KEY`, `COMPANION_RESEND_FROM` | Notification | Resend credential and verified sender |
+| `COMPANION_DISCORD_MODE`, `COMPANION_DISCORD_WEBHOOK_URL`, `COMPANION_DISCORD_AUTH_TOKEN` | Notification, optional | Set these in `secrets/deployment.env`. Mode defaults to `Disabled`. Use `Enabled` with a webhook URL to configure the Discord sender. The bot token is optional. |
 | `COMPANION_GOOGLE_CLIENT_ID` | API/Web, optional | Public Google OAuth client ID |
 | `COMPANION_API_PORT`, `COMPANION_WEB_PORT`, `COMPANION_REALTIME_PORT` | Respective services, optional | Loopback host ports, default `8080`, `3200`, `5102`. Container ports are `8080`, `3000`, `8080`. |
 
@@ -236,11 +270,16 @@ the signed-in profile and workspace so it can retry the same data after a reload
 Once an OCR expense is approved, repeated submissions of the same details are safe.
 
 When the API sits behind a reverse proxy, configure `ReverseProxy:TrustedProxies`
-with the exact address or addresses of the trusted proxy, even when Payfast is
-disabled. The immediate proxy must supply the real client IP as the last
-`X-Forwarded-For` value. Set the addresses in the API configuration mounted by
-Compose, or pass `ReverseProxy__TrustedProxies__0` to the API container.
-The legacy `Payfast:TrustedProxies` key remains a fallback.
+with the exact IP addresses of the immediate trusted proxies, even when Payfast
+is disabled. The immediate proxy must supply the real client IP as the last
+`X-Forwarded-For` value so visitors behind it have separate contact submission
+limits. With Compose, set `COMPANION_API_TRUSTED_PROXIES` to a comma-separated
+list of these addresses in `secrets/deployment.env` or the local `.env` file.
+If that setting is empty, the API uses `ReverseProxy:TrustedProxies` from its
+configuration, with `Payfast:TrustedProxies` as a legacy fallback.
+The shared Compose deployment accepts contact submissions only when the trusted
+proxy supplies a distinct client IP. A missing or untrusted forwarded address
+returns `503` for the contact endpoint.
 
 ### Payfast billing
 
@@ -359,7 +398,7 @@ their regular virtual host, and configure a verified sender and API key.
   registered worker or receipt subscription; parsing is not an active pipeline.
   Reporting and Scheduler workers currently idle.
 - Realtime has no SignalR hubs.
-- Seq is available in Docker, but application logging currently goes to the console.
+- Local Seq stores API request records on the `seq-data` Docker volume.
 - Worker schema verification exists in the data library and is not wired into the
   placeholder workers. Wire it before adding jobs that access the database.
 

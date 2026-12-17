@@ -12,6 +12,8 @@ public sealed class OutboxMessage
 
     public string Payload { get; set; } = null!;
 
+    public Guid? EventId { get; set; }
+
     public string? CorrelationId { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

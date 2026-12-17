@@ -4,21 +4,21 @@ using Companion.Data.Interfaces;
 using Companion.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
-namespace Companion.Data;
+namespace Companion.Data.Repositories;
 
 /// <summary>
 /// HMAC-verified OTP store. The plaintext code is never persisted; only
 /// <see cref="OtpCode.CodeHash"/> (HMAC-SHA256 under the server pepper) is written to the
 /// database.
 /// </summary>
-public sealed class OtpService : IOtpService
+public sealed class OtpRepository : IOtpService
 {
     private readonly CompanionDbContext _db;
     private readonly OtpOptions _options;
     private readonly byte[] _pepper;
     private readonly TimeProvider _clock;
 
-    public OtpService(CompanionDbContext db, OtpOptions options, byte[] pepper, TimeProvider clock)
+    public OtpRepository(CompanionDbContext db, OtpOptions options, byte[] pepper, TimeProvider clock)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
         _options = options ?? throw new ArgumentNullException(nameof(options));

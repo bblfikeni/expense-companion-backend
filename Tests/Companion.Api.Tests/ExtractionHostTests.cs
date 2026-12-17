@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Companion.Data;
+using Companion.Data.Repositories;
 using Companion.Extraction;
 using Companion.Extraction.Configuration;
 using Companion.Messaging;
@@ -24,6 +25,8 @@ public sealed class ExtractionHostTests
         await host.StartAsync(watchdog.Token);
         Assert.False(host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.Enabled);
         Assert.Null(host.Services.GetService<IDbContextFactory<CompanionDbContext>>());
+        Assert.Null(host.Services.GetService<ExtractionAccessRepository>());
+        Assert.Null(host.Services.GetService<ReceiptExtractionRepository>());
         Assert.Null(host.Services.GetService<ICompanionMessageBus>());
         Assert.Empty(host.Services.GetServices<IHostedService>());
         await host.StopAsync(watchdog.Token);
@@ -54,6 +57,12 @@ public sealed class ExtractionHostTests
         var workers = host.Services.GetServices<IHostedService>().ToArray();
         Assert.Contains(workers, service => service is ExtractionWorker);
         Assert.Contains(workers, service => service is ReceiptRecoveryWorker);
+        Assert.IsType<ExtractionDatabaseProbe>(host.Services.GetRequiredService<ExtractionDatabaseProbe>());
+        using var scope = host.Services.CreateScope();
+        Assert.Same(host.Services.GetRequiredService<ExtractionAccessRepository>(),
+            scope.ServiceProvider.GetRequiredService<ExtractionAccessRepository>());
+        Assert.Same(host.Services.GetRequiredService<ReceiptExtractionRepository>(),
+            scope.ServiceProvider.GetRequiredService<ReceiptExtractionRepository>());
     }
 
     [Fact]

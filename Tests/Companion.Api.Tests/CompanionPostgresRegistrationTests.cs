@@ -1,7 +1,9 @@
 using Companion.Api.Tests.Infrastructure;
+using Companion.Core.Interfaces;
 using Companion.Data;
 using Companion.Data.Extensions;
 using Companion.Data.Models;
+using Companion.Data.Repositories;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,6 +68,29 @@ public class CompanionPostgresRegistrationTests : IAsyncLifetime
 
         Assert.Contains(fromFactory.Model.GetEntityTypes(), entity => entity.GetTableName() == "profiles");
         Assert.True(await fromFactory.Database.CanConnectAsync());
+    }
+
+    [Fact]
+    public async Task Gateway_RegistersScopedRepositoriesAndTheirContracts()
+    {
+        await using var gateway = new CompanionApiFactory(await _postgres.CreateEmptyDatabaseAsync());
+        using var firstScope = gateway.Services.CreateScope();
+        using var secondScope = gateway.Services.CreateScope();
+        var first = firstScope.ServiceProvider;
+        var second = secondScope.ServiceProvider;
+
+        Type[] repositories = [typeof(AuthenticationRepository), typeof(ExpenseCaptureRepository),
+            typeof(ExpenseExtractionReadRepository), typeof(WorkspaceExpenseRepository), typeof(PayfastRepository),
+            typeof(OutboxRepository), typeof(OtpRepository), typeof(PostgresImageStore)];
+        foreach (var repository in repositories)
+        {
+            var instance = first.GetRequiredService(repository);
+            Assert.Same(instance, first.GetRequiredService(repository));
+            Assert.NotSame(instance, second.GetRequiredService(repository));
+        }
+
+        Assert.Same(first.GetRequiredService<OtpRepository>(), first.GetRequiredService<IOtpService>());
+        Assert.Same(first.GetRequiredService<PostgresImageStore>(), first.GetRequiredService<IImageStore>());
     }
 
     [Fact]

@@ -1,11 +1,18 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 
 namespace Companion.Notification;
 
 internal sealed class ResendEmailProvider(HttpClient client, IOptions<ResendOptions> options) : INotificationSender
 {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     public async Task SendAsync(Guid eventId, RenderedNotification notification, CancellationToken cancellationToken = default)
     {
         if (eventId == Guid.Empty)
@@ -20,7 +27,8 @@ internal sealed class ResendEmailProvider(HttpClient client, IOptions<ResendOpti
                 subject = notification.Subject,
                 html = notification.HtmlBody,
                 text = notification.TextBody,
-            }),
+                reply_to = notification.ReplyTo,
+            }, options: JsonOptions),
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Value.ApiKey);
         request.Headers.Add("Idempotency-Key", eventId.ToString("D"));

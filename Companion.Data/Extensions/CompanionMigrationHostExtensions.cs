@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+using Companion.Data.Repositories;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -27,10 +27,9 @@ public static class CompanionMigrationHostExtensions
         var logger = CreateLogger(host);
 
         await using var scope = host.Services.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+        var repository = scope.ServiceProvider.GetRequiredService<DatabaseSchemaRepository>();
 
-        var pendingMigrations = (await dbContext.Database.GetPendingMigrationsAsync(cancellationToken))
-            .ToList();
+        var pendingMigrations = await repository.GetPendingMigrationsAsync(cancellationToken);
 
         if (pendingMigrations.Count == 0)
         {
@@ -43,7 +42,7 @@ public static class CompanionMigrationHostExtensions
             pendingMigrations.Count,
             string.Join(", ", pendingMigrations));
 
-        await dbContext.Database.MigrateAsync(cancellationToken);
+        await repository.MigrateAsync(cancellationToken);
 
         logger.LogInformation("Database schema migrated.");
     }
@@ -78,10 +77,9 @@ public static class CompanionMigrationHostExtensions
             try
             {
                 await using var scope = host.Services.CreateAsyncScope();
-                var dbContext = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+                var repository = scope.ServiceProvider.GetRequiredService<DatabaseSchemaRepository>();
 
-                pendingMigrations = (await dbContext.Database.GetPendingMigrationsAsync(cancellationToken))
-                    .ToList();
+                pendingMigrations = await repository.GetPendingMigrationsAsync(cancellationToken);
                 lastFailure = null;
 
                 if (pendingMigrations.Count == 0)

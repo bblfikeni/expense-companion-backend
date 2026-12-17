@@ -1,4 +1,4 @@
-namespace Companion.Api.Features.Expenses;
+namespace Companion.Data.Repositories;
 
 public sealed record ExpenseExtractionResponse(
     Guid ExpenseId,

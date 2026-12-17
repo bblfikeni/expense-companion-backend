@@ -1,7 +1,7 @@
 using Companion.Data;
 using Companion.Data.Extensions;
 using Companion.Core.Interfaces;
-using Companion.Data.Services;
+using Companion.Data.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -10,7 +10,7 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// <summary>
 /// Persistence registration for the shared PostgreSQL database.
 /// <para>
-/// Deliberately narrow: this registers the context, its factory and a health check.
+/// Registers the context, its factory, repositories and a health check.
 /// It does **not** register Identity and does **not** run migrations. Identity is a
 /// gateway concern (<c>AddCompanionIdentity</c>); applying migrations is a startup
 /// concern (<c>ApplyCompanionMigrationsAsync</c>). Workers want the database without
@@ -47,6 +47,7 @@ public static class CompanionPostgresServiceCollectionExtensions
         configure?.Invoke(postgresOptions);
 
         services.AddSingleton(postgresOptions);
+        services.AddSingleton<PostgresResilience>();
 
         // One options action shared by both registrations, so the scoped context
         // and the factory can never describe different databases or models.
@@ -58,7 +59,15 @@ public static class CompanionPostgresServiceCollectionExtensions
         services.AddDbContext<CompanionDbContext>(ConfigureOptions,
             optionsLifetime: ServiceLifetime.Singleton);
         services.AddDbContextFactory<CompanionDbContext>(ConfigureOptions);
-        services.AddScoped<IImageStore, PostgresImageStore>();
+        services.AddScoped<PostgresImageStore>();
+        services.AddScoped<IImageStore>(sp => sp.GetRequiredService<PostgresImageStore>());
+        services.AddScoped<DatabaseSchemaRepository>();
+        services.AddScoped<OutboxRepository>();
+        services.AddScoped<AuthenticationRepository>();
+        services.AddScoped<ExpenseCaptureRepository>();
+        services.AddScoped<ExpenseExtractionReadRepository>();
+        services.AddScoped<WorkspaceExpenseRepository>();
+        services.AddScoped<PayfastRepository>();
 
         // Connectivity only. It answers "can we reach Postgres", not "is the schema
         // current" — migration gating is a separate, later concern.

@@ -1,0 +1,145 @@
+using Companion.Data.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Companion.Data.Repositories;
+
+public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
+{
+    public Task<List<WorkspaceResponse>> ListWorkspacesAsync(Guid profile, CancellationToken ct)
+        => Memberships(db, profile).OrderBy(member => member.Workspace.Name)
+            .Select(member => new WorkspaceResponse(member.Workspace.PublicId, member.Workspace.Name,
+                member.Workspace.BusinessType, member.Workspace.VatNumber)).ToListAsync(ct);
+
+    public Task<int> UpdateWorkspaceAsync(Guid profile, Guid workspaceId, string name, string? businessType, string? vat, CancellationToken ct)
+        => Memberships(db, profile)
+            .Where(member => member.Workspace.PublicId == workspaceId).Select(member => member.Workspace)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(workspace => workspace.Name, name)
+                .SetProperty(workspace => workspace.BusinessType, businessType)
+                .SetProperty(workspace => workspace.VatNumber, vat), ct);
+
+    public async Task<ExpenseRecordPage?> ListExpensesAsync(Guid profile, Guid workspaceId, Guid? before, CancellationToken ct)
+    {
+        if (!await Memberships(db, profile).AnyAsync(member => member.Workspace.PublicId == workspaceId, ct))
+            return null;
+        var records = Records(db, profile).Where(expense => expense.Workspace.PublicId == workspaceId && expense.Status == "Recorded");
+        if (before is { } cursor)
+        {
+            var cursorId = await records.Where(expense => expense.PublicId == cursor).Select(expense => (int?)expense.Id).SingleOrDefaultAsync(ct);
+            if (cursorId is null) return null;
+            records = records.Where(expense => expense.Id < cursorId);
+        }
+        const int pageSize = 100;
+        var rows = await Project(records.OrderByDescending(expense => expense.Id).Take(pageSize + 1), db).ToListAsync(ct);
+        return new ExpenseRecordPage(rows.Take(pageSize), rows.Count > pageSize ? rows[pageSize - 1].Id : null);
+    }
+
+    public Task<ExpenseRecord?> FindExpenseAsync(Guid profile, Guid expenseId, CancellationToken ct)
+        => Project(Records(db, profile).Where(expense => expense.PublicId == expenseId && expense.Status == "Recorded"), db)
+            .SingleOrDefaultAsync(ct);
+
+    public Task<ManualExpenseResult> CreateManualAsync(Guid profile, Guid workspaceId, Guid requestId, ExpenseFields record, CancellationToken ct)
+    {
+        return db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(attemptToken);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({requestId.ToString()}, 0))", attemptToken);
+            var workspace = await Memberships(db, profile).Where(member => member.Workspace.PublicId == workspaceId)
+                .Select(member => (int?)member.WorkspaceId).SingleOrDefaultAsync(attemptToken);
+            if (workspace is null) return new ManualExpenseResult(ManualExpenseOutcome.NotFound);
+            var existing = await db.Expenses.SingleOrDefaultAsync(expense => expense.CaptureRequestId == requestId, attemptToken);
+            if (existing is not null)
+            {
+                return existing.WorkspaceId == workspace && existing.Status == "Recorded" && MatchesFields(existing, record)
+                    ? new ManualExpenseResult(ManualExpenseOutcome.Existing, existing)
+                    : new ManualExpenseResult(ManualExpenseOutcome.Conflict);
+            }
+            var expense = new Expense { WorkspaceId = workspace.Value, CaptureRequestId = requestId };
+            SaveFields(expense, record);
+            db.Expenses.Add(expense);
+            await db.SaveChangesAsync(attemptToken);
+            await tx.CommitAsync(attemptToken);
+            return new ManualExpenseResult(ManualExpenseOutcome.Created, expense);
+        }, ct);
+    }
+
+    public Task<ExpenseReviewOutcome> ReviewAsync(Guid profile, Guid expenseId, ExpenseFields request, CancellationToken ct)
+    {
+        return db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(attemptToken);
+            var expense = await db.Expenses.FromSqlInterpolated($"""
+                SELECT e.* FROM expenses e
+                JOIN workspace_memberships m ON m.workspace_id = e.workspace_id
+                JOIN profiles p ON p.id = m.profile_id
+                WHERE e.public_id = {expenseId} AND p.public_id = {profile}
+                FOR UPDATE OF e FOR SHARE OF m
+                """).SingleOrDefaultAsync(attemptToken);
+            if (expense is null) return ExpenseReviewOutcome.NotFound;
+            if (expense.Status == "Recorded")
+                return MatchesFields(expense, request) ? ExpenseReviewOutcome.Saved :
+                    ExpenseReviewOutcome.AlreadyRecorded;
+
+            if (expense.Status != "Processing" ||
+                !await db.ExpenseExtractions.AnyAsync(item => item.ExpenseId == expense.Id &&
+                    (item.Status == ExpenseExtractionStatus.NeedsReview || item.Status == ExpenseExtractionStatus.Failed), attemptToken))
+                return ExpenseReviewOutcome.Processing;
+
+            SaveFields(expense, request);
+            await db.SaveChangesAsync(attemptToken);
+            await tx.CommitAsync(attemptToken);
+            return ExpenseReviewOutcome.Saved;
+        }, ct);
+    }
+
+    private static bool MatchesFields(Expense expense, ExpenseFields request) =>
+        expense.ExpenseDate == request.Date && expense.SupplierName == request.SupplierName!.Trim() &&
+        expense.SupplierVatNumber == EmptyToNull(request.SupplierVatNumber) &&
+        expense.InvoiceReference == EmptyToNull(request.InvoiceReference) && expense.DocumentType == request.DocumentType &&
+        ((expense.TotalAmountCents == request.TotalAmountCents && expense.VatAmountCents == request.VatAmountCents) ||
+         (request.DocumentType == "credit_note" && expense.TotalAmountCents == CreditAmount(request.TotalAmountCents) &&
+          expense.VatAmountCents == CreditAmount(request.VatAmountCents))) &&
+        expense.CategoryCode == request.CategoryCode && expense.Notes == EmptyToNull(request.Notes);
+
+    private static IQueryable<WorkspaceMembership> Memberships(CompanionDbContext db, Guid profileId) =>
+        db.WorkspaceMemberships.Where(member => member.Profile.PublicId == profileId);
+
+    private static IQueryable<Expense> Records(CompanionDbContext db, Guid profileId) =>
+        db.Expenses.AsNoTracking().Where(expense => Memberships(db, profileId).Any(member => member.WorkspaceId == expense.WorkspaceId));
+
+    private static IQueryable<ExpenseRecord> Project(IQueryable<Expense> expenses, CompanionDbContext db) =>
+        expenses.Select(expense => new ExpenseRecord(expense.PublicId, expense.ExpenseDate!.Value,
+            expense.SupplierName!, expense.SupplierVatNumber, expense.InvoiceReference, expense.DocumentType!,
+            expense.TotalAmountCents!.Value, expense.VatAmountCents!.Value, expense.CategoryCode!, expense.Notes,
+            db.ExpenseImages.Any(image => image.ExpenseId == expense.Id)));
+
+    private static void SaveFields(Expense expense, ExpenseFields request)
+    {
+        expense.ExpenseDate = request.Date;
+        expense.SupplierName = request.SupplierName!.Trim();
+        expense.SupplierVatNumber = EmptyToNull(request.SupplierVatNumber);
+        expense.InvoiceReference = EmptyToNull(request.InvoiceReference);
+        expense.DocumentType = request.DocumentType;
+        var credit = request.DocumentType == "credit_note";
+        expense.TotalAmountCents = credit ? CreditAmount(request.TotalAmountCents) : request.TotalAmountCents;
+        expense.VatAmountCents = credit ? CreditAmount(request.VatAmountCents) : request.VatAmountCents;
+        expense.CategoryCode = request.CategoryCode;
+        expense.Notes = EmptyToNull(request.Notes);
+        expense.Status = "Recorded";
+    }
+
+    private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static long CreditAmount(long amount) => -Math.Abs(amount);
+}
+
+public sealed record WorkspaceResponse(Guid Id, string Name, string? BusinessType, string? VatNumber);
+public sealed record ExpenseRecordPage(IEnumerable<ExpenseRecord> Items, Guid? NextBefore);
+public sealed record ManualExpenseResult(ManualExpenseOutcome Outcome, Expense? Expense = null);
+public enum ManualExpenseOutcome { Created, Existing, NotFound, Conflict }
+public enum ExpenseReviewOutcome { Saved, NotFound, AlreadyRecorded, Processing }
+public sealed record ExpenseFields(DateOnly Date, string? SupplierName, string? SupplierVatNumber,
+    string? InvoiceReference, string? DocumentType, long TotalAmountCents, long VatAmountCents, string? CategoryCode, string? Notes);
+public sealed record ExpenseRecord(Guid Id, DateOnly Date, string SupplierName, string? SupplierVatNumber,
+    string? InvoiceReference, string DocumentType, long TotalAmountCents, long VatAmountCents, string CategoryCode, string? Notes, bool HasProof);

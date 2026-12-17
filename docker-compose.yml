@@ -107,9 +107,9 @@ services:
     ports:
       # Container port 80 serves the UI and API and also accepts ingestion;
       # container port 5341 is ingestion-only.
-      - "5341:80"
+      - "127.0.0.1:5341:80"
     volumes:
-      - seq-data:/datavolumes
+      - seq-data:/data
 
   mailpit:
     profiles: [infra, app]
@@ -133,6 +133,10 @@ services:
         condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      Seq__ServerUrl: http://seq:80
+      ReverseProxy__TrustedProxyAddresses: ${COMPANION_API_TRUSTED_PROXIES:-}
+      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
+      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
       ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
       RabbitMq__ConnectionString: &local-rabbitmq "host=rabbitmq;username=${RABBITMQ_USER:-};password=${RABBITMQ_PASSWORD:-}"
       Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
@@ -182,6 +186,8 @@ services:
     environment:
       RabbitMq__ConnectionString: *local-rabbitmq
       Channels__Email__Enabled: ${COMPANION_NOTIFICATION_EMAIL_ENABLED:-false}
+      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
+      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
       Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
       Resend__From: ${COMPANION_RESEND_FROM:-}
 
@@ -205,6 +211,10 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       Database__ApplyMigrationsOnStartup: "false"
+      ReverseProxy__TrustedProxyAddresses: ${COMPANION_API_TRUSTED_PROXIES:-}
+      Contact__RequireForwardedClientAddress: "true"
+      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
+      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
       ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
       RabbitMq__ConnectionString: ${COMPANION_API_RABBITMQ:-}
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
@@ -259,8 +269,13 @@ services:
     environment:
       RabbitMq__ConnectionString: ${COMPANION_NOTIFICATION_RABBITMQ:-}
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
+      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
+      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
       Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
       Resend__From: ${COMPANION_RESEND_FROM:-}
+      Discord__Mode: ${COMPANION_DISCORD_MODE:-Disabled}
+      Discord__WebhookUrl: ${COMPANION_DISCORD_WEBHOOK_URL:-}
+      Discord__AuthToken: ${COMPANION_DISCORD_AUTH_TOKEN:-}
       Health__WorkerReadyFile: /run/companion-health/subscribed
     networks: [backend]
 

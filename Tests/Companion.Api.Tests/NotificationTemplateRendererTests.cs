@@ -130,6 +130,52 @@ public sealed class NotificationTemplateRendererTests
         finally { await worker.StopAsync(default); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_QueuesAcceptedEmail_WithoutFailingDeliveryWhenQueueingFails(bool reportFails)
+    {
+        var bus = new RecordingBus();
+        var sender = new BlockingSender();
+        var reporter = new RecordingDeliveryReporter(reportFails);
+        using var worker = new NotificationWorker(NullLogger<NotificationWorker>.Instance, bus, _renderer,
+            [sender], TimeProvider.System, deliveryReporter: reporter);
+        await worker.StartAsync(default);
+        try
+        {
+            var handler = await bus.Handler.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var request = new EmailVerificationRequested
+            {
+                EventId = Guid.NewGuid(),
+                Email = "person@example.com",
+                OtpCode = "123456",
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(10),
+            };
+            var delivery = handler(request, default);
+            await sender.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(reporter.Report.Task.IsCompleted);
+
+            sender.Acceptance.SetResult();
+            await delivery.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal((request.EventId, "Verify your email address"),
+                await reporter.Report.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { await worker.StopAsync(default); }
+    }
+
+    private sealed class RecordingDeliveryReporter(bool fail) : INotificationDeliveryReporter
+    {
+        public TaskCompletionSource<(Guid EventId, string Subject)> Report { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void QueueDelivered(Guid eventId, string subject)
+        {
+            Report.SetResult((eventId, subject));
+            if (fail)
+                throw new InvalidOperationException("Injected queue failure");
+        }
+    }
+
     private sealed class BlockingSender : INotificationSender
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

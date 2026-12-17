@@ -186,6 +186,7 @@ Free tier cap (20 expenses/month) is enforced at the **confirm/save** step, not 
 - Retry with jitter for transient failures; circuit breakers for external calls (Resend, PayFast, R2, OCR provider).
 - Every external call has a timeout.
 - Consistent error log schema across services (Section 10).
+- EF Core owns retries for database transactions. Polly retries standalone idempotent contact-outbox inserts, the extraction access check, and Payfast notification verification. The API returns `503` Problem Details for exhausted transient PostgreSQL failures.
 
 **Data access**
 

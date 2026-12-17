@@ -4,10 +4,13 @@ using System.Security.Claims;
 using Companion.Api.Dtos;
 using Companion.Api.Features.Auth;
 using Companion.Api.Features.Billing;
+using Companion.Api.Features.Contact;
 using Companion.Api.Features.Expenses;
 using Companion.Api.Features.Images;
+using Companion.Api.Middleware;
 using Companion.Api.Options;
 using Companion.Api.Services;
+using Companion.Core.Contact;
 using Companion.Data.Extensions;
 using Companion.Data.Models;
 using Companion.Messaging;
@@ -17,13 +20,11 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using Serilog.Events;
+using Serilog.Filters;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
-
-    // Keep SQL command logging at Warning while preserving database errors.
-    .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
-    .CreateLogger();
+    .CreateBootstrapLogger();
 
 try
 {
@@ -45,14 +46,26 @@ try
     var payfast = builder.Configuration.GetSection("Payfast").Get<PayfastOptions>() ?? new PayfastOptions();
     payfast.Validate();
     builder.Services.AddHttpClient(PayfastEndpoints.ConfirmationClient, client => client.Timeout = TimeSpan.FromSeconds(8))
-        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-    var proxySettings = builder.Configuration.GetSection("ReverseProxy:TrustedProxies").Get<string[]>()
-        ?? builder.Configuration.GetSection("Payfast:TrustedProxies").Get<string[]>() ?? [];
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+        .AddStandardResilienceHandler(options =>
+        {
+            // This client only checks a notification with the provider. It does not initiate payment.
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(8);
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(2);
+            options.Retry.MaxRetryAttempts = 2;
+            options.Retry.Delay = TimeSpan.FromMilliseconds(200);
+            options.Retry.UseJitter = true;
+        });
+    var proxyAddresses = builder.Configuration["ReverseProxy:TrustedProxyAddresses"];
+    var proxySettings = string.IsNullOrWhiteSpace(proxyAddresses)
+        ? builder.Configuration.GetSection("ReverseProxy:TrustedProxies").Get<string[]>()
+          ?? builder.Configuration.GetSection("Payfast:TrustedProxies").Get<string[]>() ?? []
+        : proxyAddresses.Split(',', StringSplitOptions.TrimEntries);
     var trustedProxies = new List<IPAddress>();
     foreach (var address in proxySettings)
     {
         if (!IPAddress.TryParse(address, out var ip))
-            throw new InvalidOperationException("ReverseProxy:TrustedProxies must contain only exact proxy IP addresses.");
+            throw new InvalidOperationException("ReverseProxy trusted proxy settings must contain only exact proxy IP addresses.");
         trustedProxies.Add(ip);
     }
     if (trustedProxies.Count > 0)
@@ -64,7 +77,21 @@ try
             foreach (var ip in trustedProxies) options.KnownProxies.Add(ip);
         });
 
-    builder.Host.UseSerilog();
+    builder.Host.UseSerilog((context, logger) =>
+    {
+        logger.Enrich.FromLogContext()
+            .Enrich.WithProperty("Service", "Companion.Api")
+            .Enrich.WithProperty("Environment", context.HostingEnvironment.EnvironmentName)
+            .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
+            .MinimumLevel.Override("Microsoft.AspNetCore.Hosting.Diagnostics", LogEventLevel.Warning)
+            .WriteTo.Console();
+
+        var seqUrl = context.Configuration["Seq:ServerUrl"];
+        if (!string.IsNullOrWhiteSpace(seqUrl))
+            logger.WriteTo.Logger(requestLogs => requestLogs
+                .Filter.ByIncludingOnly(Matching.FromSource<RequestTrackingMiddleware>())
+                .WriteTo.Seq(seqUrl, apiKey: context.Configuration["Seq:ApiKey"]));
+    });
 
     builder.Services.AddOpenApi();
 
@@ -82,6 +109,7 @@ try
 
     // Authentication services: OtpService, AuthenticationService, JWT Bearer, CORS, ProblemDetails.
     builder.Services.AddAuthenticationServices(builder.Configuration, builder.Environment);
+    builder.Services.AddExceptionHandler<PostgresExceptionHandler>();
 
     // Shared RabbitMQ integration, used by the transactional outbox publisher below.
     builder.Services.AddCompanionMessaging(builder.Configuration);
@@ -93,6 +121,9 @@ try
         options.AddPolicy("images:write", policy => policy.RequireClaim(Role.PermissionClaimType, "images:write", Role.PlatformPermission));
     });
     builder.Services.AddAuthRateLimiting();
+    builder.Services.AddRateLimiter(options => options.AddPolicy<string, ContactRateLimitPolicy>(ContactEndpoints.RateLimitPolicy));
+    builder.Services.AddSingleton(new ContactDelivery(builder.Configuration["Contact:Recipient"],
+        builder.Configuration["Contact:EncryptionKey"]));
 
     var app = builder.Build();
 
@@ -108,12 +139,16 @@ try
     else
         await app.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1);
 
-    app.MapOpenApi();
-    app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Companion.Api v1"));
-
+    var requireForwardedContactClient = builder.Configuration.GetValue<bool>("Contact:RequireForwardedClientAddress");
+    app.UseMiddleware<RequestTrackingMiddleware>();
+    if (requireForwardedContactClient) app.Use(ContactEndpoints.CaptureOriginalPeerAsync);
     if (trustedProxies.Count > 0) app.UseForwardedHeaders();
     app.UseExceptionHandler();
+    app.UseRouting();
+    app.MapOpenApi();
+    app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Companion.Api v1"));
     app.UseCors("companion-web");
+    if (requireForwardedContactClient) app.Use(ContactEndpoints.RequireForwardedClientAsync);
     app.UseRateLimiter();
     app.UseAuthentication();
     app.UseAuthorization();
@@ -122,6 +157,7 @@ try
     app.MapHealthChecks("/health");
 
     app.MapAuthEndpoints();
+    app.MapContactEndpoints();
     app.MapPayfastEndpoints(payfast);
     app.MapExpenseCaptureEndpoints();
     app.MapExpenseExtractionEndpoints();

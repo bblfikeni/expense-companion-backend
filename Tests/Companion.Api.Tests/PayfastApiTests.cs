@@ -23,6 +23,7 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
     {
         const string passphrase = "synthetic sandbox phrase";
         var reviewer = Guid.NewGuid();
+        var confirmationStub = new ConfirmationStub();
         using var root = new CompanionApiFactory(await postgres.CreateEmptyDatabaseAsync());
         using var factory = root.WithWebHostBuilder(builder =>
         {
@@ -42,7 +43,7 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
             {
                 services.RemoveAll<IGoogleIdTokenValidator>();
                 services.AddSingleton<IGoogleIdTokenValidator, IdentityStub>();
-                services.AddHttpClient("PayfastConfirmation").ConfigurePrimaryHttpMessageHandler(() => new ConfirmationStub());
+                services.AddHttpClient("PayfastConfirmation").ConfigurePrimaryHttpMessageHandler(() => confirmationStub);
             });
         });
 
@@ -130,11 +131,14 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
         Assert.Equal(403, await Notify(digest, IPAddress.Parse("192.0.2.1")));
         Assert.Equal(400, await Notify(new string('0', 32), IPAddress.Loopback));
         Assert.Equal(200, await Notify(digest, IPAddress.Loopback));
+        Assert.Equal(2, confirmationStub.Attempts);
         var billing = await browser.GetFromJsonAsync<JsonElement>("/api/billing");
         Assert.True(billing.GetProperty("reconciliationRequired").GetBoolean());
         var status = billing.GetProperty("status");
         var paidThrough = status.GetProperty("paidThrough").GetDateTimeOffset();
         Assert.True(paidThrough > DateTimeOffset.UtcNow);
+        Assert.Equal(502, await Notify(digest, IPAddress.Loopback));
+        Assert.Equal(3, confirmationStub.Attempts);
         Assert.Equal(200, await Notify(digest, IPAddress.Loopback));
         var replay = (await browser.GetFromJsonAsync<JsonElement>("/api/billing")).GetProperty("status");
         Assert.Equal(paidThrough, replay.GetProperty("paidThrough").GetDateTimeOffset());
@@ -148,10 +152,18 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
 
     private sealed class ConfirmationStub : HttpMessageHandler
     {
+        public int Attempts { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("https://sandbox.payfast.co.za/eng/query/validate", request.RequestUri?.AbsoluteUri);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("VALID") });
+            var status = ++Attempts switch
+            {
+                1 => HttpStatusCode.ServiceUnavailable,
+                3 => HttpStatusCode.BadRequest,
+                _ => HttpStatusCode.OK,
+            };
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("VALID") });
         }
     }
 }

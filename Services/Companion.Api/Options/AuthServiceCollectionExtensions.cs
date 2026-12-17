@@ -1,7 +1,8 @@
+using Companion.Data.Repositories;
 using System.Security.Claims;
 using Companion.Data.Models;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Companion.Api.Middleware;
 using Companion.Api.Options;
 using Companion.Api.Services;
 using Companion.Data;
@@ -13,7 +14,7 @@ using Microsoft.IdentityModel.Tokens;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// Registers the gateway authentication services: <see cref="OtpService"/>, <see cref="AuthenticationService"/>,
+/// Registers the gateway authentication services: <see cref="OtpRepository"/>, <see cref="AuthenticationService"/>,
 /// JWT Bearer authentication, CORS and ProblemDetails. Called by <c>Companion.Api</c> only.
 /// Depends on <see cref="AuthServiceCollectionExtensions.AddAuthOptions</c> having already
 /// registered <see cref="AuthOptions"/> as a singleton.
@@ -30,7 +31,7 @@ public static class AuthenticationServiceCollectionExtensions
 
         services.TryAddSingleton(TimeProvider.System);
 
-        // ---- OtpService: pepper from secret config ----
+        // ---- OTP repository: pepper from secret config ----
         var pepperRaw = configuration["Auth:Otps:Pepper"]
             ?? throw new InvalidOperationException(
                 "Auth:Otps:Pepper is required. Set a base64-encoded 32+ byte value, e.g. openssl rand -base64 48.");
@@ -52,11 +53,9 @@ public static class AuthenticationServiceCollectionExtensions
                 "Auth:Otps:Pepper must be base64-encoded 32+ bytes (256+ bits).");
         }
 
-        services.AddTransient<IOtpService>(sp => new OtpService(
-            sp.GetRequiredService<CompanionDbContext>(),
-            sp.GetRequiredService<AuthOptions>().Otps,
-            pepper,
-            sp.GetRequiredService<TimeProvider>()));
+        services.AddScoped(sp => ActivatorUtilities.CreateInstance<OtpRepository>(sp,
+            sp.GetRequiredService<AuthOptions>().Otps, pepper));
+        services.AddScoped<IOtpService>(sp => sp.GetRequiredService<OtpRepository>());
 
         // ---- AuthenticationService ----
         services.AddTransient<IAuthenticationService, AuthenticationService>();
@@ -87,10 +86,8 @@ public static class AuthenticationServiceCollectionExtensions
                         context.Fail("Invalid account claims.");
                         return;
                     }
-                    var db = context.HttpContext.RequestServices.GetRequiredService<CompanionDbContext>();
-                    if (!await db.Users.AsNoTracking().AnyAsync(
-                        p => p.PublicId == publicId && p.SecurityStamp == stamp && !p.IsAnonymized,
-                        context.HttpContext.RequestAborted))
+                    var repository = context.HttpContext.RequestServices.GetRequiredService<AuthenticationRepository>();
+                    if (!await repository.HasSecurityStampAsync(publicId, stamp, context.HttpContext.RequestAborted))
                         context.Fail("Account credentials have changed.");
                 },
             };
@@ -144,7 +141,7 @@ public static class AuthenticationServiceCollectionExtensions
                     .AllowCredentials()
                     .AllowAnyHeader()
                     .WithMethods("GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS")
-                    .WithExposedHeaders("ETag", "Location");
+                    .WithExposedHeaders("ETag", "Location", RequestTrackingMiddleware.CorrelationHeader);
             });
         });
 

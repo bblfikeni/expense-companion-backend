@@ -1,3 +1,4 @@
+using Companion.Data.Repositories;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Companion.Api.Tests.Infrastructure;
@@ -83,7 +84,7 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         var workerFactory = workerHost.Services.GetRequiredService<IDbContextFactory<CompanionDbContext>>();
         var fake = new FailOnceOcr(original);
         var options = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { RetryBackoffBaseSeconds = 0 });
-        var processor = new ReceiptExtractionProcessor(workerFactory, fake, options, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(workerFactory), fake, options, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(new ReceiptUploadedEvent { ExpensePublicId = expense.PublicId, EventId = Guid.NewGuid() },
             CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
@@ -107,7 +108,8 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         // Deployment uses a schema prepared from the checked-in migrations.
         await db.Database.MigrateAsync(db.Database.GetMigrations().Last());
         var restrictedConnection = await ConfigureExtractionRoleAsync(adminConnection, role);
-        Assert.Equal(0, await ExtractionDatabaseProbe.CheckAsync(restrictedConnection));
+        var probe = new ExtractionDatabaseProbe(new ExtractionAccessRepository(host.Services.GetRequiredService<PostgresResilience>()));
+        Assert.Equal(0, await probe.CheckAsync(restrictedConnection));
 
         await using var connection = new NpgsqlConnection(adminConnection);
         await connection.OpenAsync();
@@ -116,7 +118,7 @@ public sealed class ExtractionDatabaseRoleTests(PostgresFixture postgres)
         await revoke.ExecuteNonQueryAsync();
         await using var restricted = new NpgsqlConnection(restrictedConnection);
         await restricted.OpenAsync();
-        Assert.Equal(1, await ExtractionDatabaseProbe.CheckAsync(restrictedConnection));
+        Assert.Equal(1, await probe.CheckAsync(restrictedConnection));
     }
 
     private static async Task<string> ConfigureExtractionRoleAsync(string adminConnection, string role)

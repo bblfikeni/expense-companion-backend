@@ -1,3 +1,4 @@
+using Companion.Data.Repositories;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
@@ -46,7 +47,7 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
         var draft = await SeedAsync(factory, "Uploaded", first);
         var ocr = new RecordingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new ExtractionWorkerTests.RecordingBus();
         using var worker = new ExtractionWorker(bus, processor, settings, NullLogger<ExtractionWorker>.Instance);
@@ -94,7 +95,7 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
 
         var ocr = new RecordingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions());
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(Event(expense.PublicId), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 

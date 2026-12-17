@@ -1,4 +1,5 @@
 using Companion.Configuration;
+using Companion.Core.Contact;
 using Companion.Messaging;
 using Companion.Notification;
 
@@ -10,6 +11,9 @@ builder.Configuration.AddCompanionAppSettings(builder.Environment);
 builder.Logging.AddFilter("EasyNetQ.Consumer.DefaultConsumeErrorStrategy", LogLevel.None);
 builder.Services.AddCompanionMessaging(builder.Configuration);
 builder.Services.AddNotificationEmail(builder.Configuration, builder.Environment);
+builder.Services.AddNotificationDiscord(builder.Environment);
+builder.Services.AddSingleton(new ContactDelivery(builder.Configuration["Contact:Recipient"],
+    builder.Configuration["Contact:EncryptionKey"]));
 builder.Services.AddSingleton<NotificationTemplateRenderer>();
 builder.Services.AddSingleton<WorkerReadiness>();
 builder.Services.AddHostedService<NotificationWorker>();

@@ -8,14 +8,12 @@ namespace Companion.Data;
 public sealed class CompanionPostgresOptions
 {
     /// <summary>
-    /// When true, EF Core retries transient failures itself using its own execution
-    /// strategy. There is deliberately no Polly (or any other library) wrapping the
-    /// database: two retry layers stack multiplicatively and make timeout analysis
-    /// impossible.
+    /// Enables provider retries for EF operations and Polly retries for explicitly
+    /// idempotent commands that run outside the EF execution strategy.
     /// </summary>
     public bool EnableRetryOnFailure { get; set; } = true;
 
-    /// <summary>Total attempts for a retryable command, including the first.</summary>
+    /// <summary>Extra attempts after the initial execution of a retryable command.</summary>
     public int MaxRetryCount { get; set; } = 3;
 
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromSeconds(30);

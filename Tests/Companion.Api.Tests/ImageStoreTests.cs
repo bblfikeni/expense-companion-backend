@@ -5,7 +5,7 @@ using Companion.Core.Interfaces;
 using Companion.Data;
 using Companion.Data.Extensions;
 using Companion.Data.Models;
-using Companion.Data.Services;
+using Companion.Data.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;

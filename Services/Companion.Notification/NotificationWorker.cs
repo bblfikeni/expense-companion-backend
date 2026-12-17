@@ -1,3 +1,4 @@
+using Companion.Core.Contact;
 using Companion.Events;
 using Companion.Messaging;
 
@@ -9,7 +10,9 @@ public sealed class NotificationWorker(
     NotificationTemplateRenderer templates,
     IEnumerable<INotificationSender> senders,
     TimeProvider clock,
-    WorkerReadiness? readiness = null) : BackgroundService
+    WorkerReadiness? readiness = null,
+    INotificationDeliveryReporter? deliveryReporter = null,
+    ContactDelivery? contactDelivery = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -30,14 +33,22 @@ public sealed class NotificationWorker(
             "companion-notification-password-reset",
             (request, ct) => ProcessAsync(sender, request.EventId, request.ExpiresAtUtc, () => templates.Render(request), ct),
             stoppingToken);
+        await using var contactSubscription = contactDelivery is { Recipient: { } recipient }
+            ? await bus.SubscribeAsync<ContactMessageSubmittedEvent>(
+                "companion-notification-contact",
+                (request, ct) => ProcessAsync(sender, request.EventId, null,
+                    () => templates.RenderContact(recipient, request.EventId,
+                        contactDelivery.Unprotect(request.EventId, request.ProtectedMessage)), ct),
+                stoppingToken)
+            : null;
 
         using var ready = readiness?.MarkSubscribed();
-        logger.LogInformation(" Subscribed to email verification and password reset events.");
+        logger.LogInformation("Subscribed to notification events. Contact email enabled: {ContactEnabled}.", contactSubscription is not null);
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }
 
     private async Task ProcessAsync(
-        INotificationSender sender, Guid eventId, DateTimeOffset expiresAtUtc,
+        INotificationSender sender, Guid eventId, DateTimeOffset? expiresAtUtc,
         Func<RenderedNotification> render, CancellationToken ct)
     {
         if (expiresAtUtc <= clock.GetUtcNow())
@@ -61,5 +72,14 @@ public sealed class NotificationWorker(
             "Delivered notification event {EventId} with subject {Subject}.",
             eventId,
             notification.Subject);
+
+        try
+        {
+            deliveryReporter?.QueueDelivered(eventId, notification.Subject);
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("Could not queue a Discord delivery report for notification event {EventId}.", eventId);
+        }
     }
 }

@@ -1,8 +1,8 @@
 using System.Text.Json;
-using Companion.Data;
+using Companion.Data.Repositories;
+using Companion.Data.Models;
 using Companion.Events;
 using Companion.Messaging;
-using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Api.Services;
 
@@ -25,8 +25,8 @@ public sealed class OutboxPublisher(
             try
             {
                 using var scope = scopeFactory.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
-                var published = await PublishNextAsync(db, stoppingToken);
+                var repository = scope.ServiceProvider.GetRequiredService<OutboxRepository>();
+                var published = await PublishNextAsync(repository, stoppingToken);
                 if (!published)
                     await Task.Delay(pollingInterval, stoppingToken);
             }
@@ -42,74 +42,73 @@ public sealed class OutboxPublisher(
         }
     }
 
-    private Task<bool> PublishNextAsync(CompanionDbContext db, CancellationToken cancellationToken)
-        => db.Database.CreateExecutionStrategy()
-            .ExecuteAsync(ct => PublishNextWithinTransactionAsync(db, ct), cancellationToken);
-
-    private async Task<bool> PublishNextWithinTransactionAsync(CompanionDbContext db, CancellationToken cancellationToken)
+    private async Task<bool> PublishNextAsync(OutboxRepository repository, CancellationToken ct)
     {
-        db.ChangeTracker.Clear();
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var messages = await db.OutboxMessages
-            .FromSqlInterpolated($"""
-                SELECT * FROM outbox_messages
-                WHERE published_at IS NULL AND failed_at IS NULL
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= {clock.GetUtcNow()})
-                ORDER BY id
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-                """)
-            .ToListAsync(cancellationToken);
-        var message = messages.FirstOrDefault();
+        var (message, failure) = await repository.ProcessNextAsync(clock, PublishAndUpdateAsync, ct);
         if (message is null)
-        {
-            await transaction.CommitAsync(cancellationToken);
             return false;
-        }
 
-        try
-        {
-            await PublishAsync(message.Type, message.Payload, cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep the row lock until the failure state is committed. Another
-            // publisher must not publish or overwrite retry state in between.
-            message.Attempts++;
-            var now = clock.GetUtcNow();
-            var permanentFailure = exception is JsonException or UnsupportedOutboxMessageException;
-            var receiptEvent = message.Type == nameof(ReceiptUploadedEvent);
-            message.FailedAt = permanentFailure || (!receiptEvent && message.Attempts >= MaxAttempts) ? now : null;
-            message.NextAttemptAt = message.FailedAt is null
-                ? now.AddSeconds(Math.Min(300, Math.Pow(2, message.Attempts - 1)))
-                : null;
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            if (message.FailedAt is not null)
-                logger.LogError(exception, "Quarantined outbox message {OutboxMessageId} after {Attempts} attempt(s).", message.Id, message.Attempts);
-            else
-                logger.LogWarning(exception, "Outbox message {OutboxMessageId} will retry at {NextAttemptAt}.", message.Id, message.NextAttemptAt);
-            return true;
-        }
+        if (failure is null)
+            logger.LogInformation("Published outbox message {OutboxMessageId} of type {MessageType} for event {EventId}.",
+                message.Id, message.Type, message.EventId);
+        else if (message.FailedAt is not null)
+            logger.LogError(failure, "Quarantined outbox message {OutboxMessageId} for event {EventId} after {Attempts} attempt(s).",
+                message.Id, message.EventId, message.Attempts);
+        else
+            logger.LogWarning(failure, "Outbox message {OutboxMessageId} for event {EventId} will retry at {NextAttemptAt}.",
+                message.Id, message.EventId, message.NextAttemptAt);
 
-        message.PublishedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        logger.LogInformation("Published outbox message {OutboxMessageId} of type {MessageType}.", message.Id, message.Type);
         return true;
     }
 
-    private Task PublishAsync(string messageType, string payload, CancellationToken cancellationToken)
-        => messageType switch
+    private async Task<Exception?> PublishAndUpdateAsync(OutboxMessage message, CancellationToken ct)
+    {
+        try
+        {
+            await PublishAsync(message, ct);
+        }
+        catch (Exception exception) when (!ct.IsCancellationRequested)
+        {
+            message.Attempts++;
+            var now = clock.GetUtcNow();
+            var permanentFailure = exception is JsonException or UnsupportedOutboxMessageException;
+            var retryUntilPublished = message.Type is nameof(ReceiptUploadedEvent) or nameof(ContactMessageSubmittedEvent);
+            message.FailedAt = permanentFailure || (!retryUntilPublished && message.Attempts >= MaxAttempts) ? now : null;
+            message.NextAttemptAt = message.FailedAt is null
+                ? now.AddSeconds(Math.Min(300, Math.Pow(2, message.Attempts - 1)))
+                : null;
+            return exception;
+        }
+
+        message.PublishedAt = clock.GetUtcNow();
+        message.NextAttemptAt = null;
+        if (message.Type == nameof(ContactMessageSubmittedEvent))
+            message.Payload = "{}";
+        return null;
+    }
+
+    private Task PublishAsync(OutboxMessage message, CancellationToken cancellationToken)
+        => message.Type switch
         {
             nameof(EmailVerificationRequested) =>
-                messageBus.PublishAsync(Deserialize<EmailVerificationRequested>(payload), cancellationToken),
+                messageBus.PublishAsync(Deserialize<EmailVerificationRequested>(message.Payload), cancellationToken),
             nameof(PasswordResetRequested) =>
-                messageBus.PublishAsync(Deserialize<PasswordResetRequested>(payload), cancellationToken),
+                messageBus.PublishAsync(Deserialize<PasswordResetRequested>(message.Payload), cancellationToken),
+            nameof(ContactMessageSubmittedEvent) => PublishContactAsync(message, cancellationToken),
             nameof(ReceiptUploadedEvent) =>
-                messageBus.PublishAsync(Deserialize<ReceiptUploadedEvent>(payload), cancellationToken),
-            _ => throw new UnsupportedOutboxMessageException(messageType),
+                messageBus.PublishAsync(Deserialize<ReceiptUploadedEvent>(message.Payload), cancellationToken),
+            _ => throw new UnsupportedOutboxMessageException(message.Type),
         };
+
+    private Task PublishContactAsync(OutboxMessage message, CancellationToken cancellationToken)
+    {
+        var submission = Deserialize<ContactMessageSubmittedEvent>(message.Payload);
+        if (submission.EventId == Guid.Empty || (message.EventId is { } eventId && eventId != submission.EventId))
+            throw new JsonException("Invalid contact message event ID.");
+
+        message.EventId = submission.EventId;
+        return messageBus.PublishAsync(submission, cancellationToken);
+    }
 
     private static T Deserialize<T>(string payload)
         where T : class

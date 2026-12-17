@@ -1,3 +1,4 @@
+using Companion.Data.Repositories;
 using System.Drawing;
 using System.Security.Cryptography;
 using Companion.Api.Tests.Infrastructure;
@@ -55,7 +56,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 
         var ocr = new MemoryCapturingOcrEngine(credit);
         var settings = new ExtractionOptions { Enabled = true, RetryBackoffBaseSeconds = 0 };
-        var processor = new ReceiptExtractionProcessor(factory, ocr, Microsoft.Extensions.Options.Options.Create(settings), TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, Microsoft.Extensions.Options.Options.Create(settings), TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         var message = new ReceiptUploadedEvent { EventId = Guid.NewGuid(), ExpensePublicId = expensePublicId };
 
@@ -132,7 +133,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
             Enabled = true,
             MessageTimeoutSeconds = failure == "budget" ? 2 : 120,
         });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(new ReceiptUploadedEvent { EventId = Guid.NewGuid(), ExpensePublicId = expensePublicId },
             CancellationToken.None);
@@ -189,7 +190,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
         {
             Enabled = true, MaxRetries = 2, MessageTimeoutSeconds = 1,
         });
-        var processor = new ReceiptExtractionProcessor(factory, ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         Assert.False(await processor.CanRepublishAsync(expensePublicId, CancellationToken.None));
 
@@ -230,7 +231,7 @@ public sealed class ReceiptExtractionProcessorTests(PostgresFixture postgres)
 
         var ocr = new BlockingOcrEngine(staleFails);
         var settings = new ExtractionOptions { MessageTimeoutSeconds = 10, RetryBackoffBaseSeconds = 0 };
-        var processor = new ReceiptExtractionProcessor(factory, ocr, Microsoft.Extensions.Options.Options.Create(settings),
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, Microsoft.Extensions.Options.Options.Create(settings),
             TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var message = new ReceiptUploadedEvent { EventId = Guid.NewGuid(), ExpensePublicId = expensePublicId };
         using var cancellation = new CancellationTokenSource();

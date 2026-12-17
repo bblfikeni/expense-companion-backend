@@ -1,15 +1,13 @@
-using Companion.Data;
-using Companion.Data.Models;
+using Companion.Data.Repositories;
 using Companion.Events;
 using Companion.Extraction.Configuration;
 using Companion.Messaging;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Companion.Extraction;
 
 public sealed class ReceiptRecoveryWorker(
-    IDbContextFactory<CompanionDbContext> contextFactory,
+    ReceiptExtractionRepository repository,
     ReceiptExtractionProcessor processor,
     ICompanionMessageBus bus,
     TimeProvider clock,
@@ -49,34 +47,12 @@ public sealed class ReceiptRecoveryWorker(
         await _sweepLock.WaitAsync(cancellationToken);
         try
         {
-            await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
             var now = clock.GetUtcNow();
-            var expiredBefore = now - ExtractionOptions.ProcessingLease;
-            var candidates = db.Expenses.FromSqlInterpolated($"""
-                SELECT e.* FROM expenses e
-                WHERE e.status = 'Processing' AND EXISTS (
-                    SELECT 1 FROM public.published_receipt_events o
-                    WHERE o.expense_public_id = e.public_id::text
-                      AND (o.published_at <= {expiredBefore} OR EXISTS (
-                          SELECT 1 FROM expense_extractions x WHERE x.expense_id = e.id
-                      ))
-                ) AND NOT EXISTS (
-                    SELECT 1 FROM expense_extractions x
-                    WHERE x.expense_id = e.id
-                      AND (x.completed_at IS NOT NULL OR x.status NOT IN ({nameof(ExpenseExtractionStatus.Processing)}, {nameof(ExpenseExtractionStatus.RetryPending)})
-                           OR (x.status = {nameof(ExpenseExtractionStatus.Processing)} AND x.started_at > {expiredBefore})
-                           OR (x.status = {nameof(ExpenseExtractionStatus.RetryPending)} AND x.next_attempt_at > {now}))
-                )
-                """).AsNoTracking();
-            _roundEnd ??= await candidates
-                .MaxAsync(e => (int?)e.Id, cancellationToken);
+            var batch = await repository.FindRecoveryBatchAsync(now, now - ExtractionOptions.ProcessingLease,
+                _cursor, _roundEnd, PageSize, cancellationToken);
+            _roundEnd = batch.RoundEnd;
             if (_roundEnd is null) return;
-            var expenses = await candidates
-                .Where(e => e.Id > _cursor && e.Id <= _roundEnd.Value)
-                .OrderBy(e => e.Id)
-                .Select(e => new { e.Id, e.PublicId })
-                .Take(PageSize)
-                .ToListAsync(cancellationToken);
+            var expenses = batch.Expenses;
             foreach (var expense in expenses)
             {
                 cancellationToken.ThrowIfCancellationRequested();

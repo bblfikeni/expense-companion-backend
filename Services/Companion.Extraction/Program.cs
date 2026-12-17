@@ -1,4 +1,5 @@
 using Companion.Configuration;
+using Companion.Data.Repositories;
 using Companion.Extraction.Configuration;
 using Companion.Extraction.Ocr;
 using Companion.Messaging;
@@ -23,7 +24,8 @@ internal static class Program
                 return 1;
 
             return checkPostgres
-                ? await ExtractionDatabaseProbe.CheckAsync(builder.Configuration.GetConnectionString("ExtractionDb")!)
+                ? await host.Services.GetRequiredService<ExtractionDatabaseProbe>()
+                    .CheckAsync(builder.Configuration.GetConnectionString("ExtractionDb")!)
                 : await CompanionDependencyProbe.CheckRabbitMqAsync(host.Services);
         }
 
@@ -54,6 +56,9 @@ internal static class Program
                     "Extraction requires positive timeouts and concurrency, a Tesseract executable, and a page segmentation mode between 0 and 13.")
                 .ValidateOnStart();
             builder.Services.AddCompanionPostgres(builder.Configuration, connectionStringName: "ExtractionDb");
+            builder.Services.AddSingleton<ExtractionAccessRepository>();
+            builder.Services.AddSingleton<ExtractionDatabaseProbe>();
+            builder.Services.AddSingleton<ReceiptExtractionRepository>();
             builder.Services.AddCompanionMessaging(builder.Configuration);
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();

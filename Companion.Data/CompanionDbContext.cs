@@ -86,10 +86,13 @@ public class CompanionDbContext
 
             entity.Property(e => e.Type).HasColumnType("text");
             entity.Property(e => e.Payload).HasColumnType("jsonb");
+            entity.Property(e => e.EventId).HasColumnName("event_id");
             entity.Property(e => e.CorrelationId).HasColumnName("correlation_id");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
             entity.Property(e => e.PublishedAt).HasColumnName("published_at").HasColumnType("timestamp with time zone");
             entity.Property(e => e.Attempts).HasColumnName("attempts");
+
+            entity.HasIndex(e => e.EventId).IsUnique();
 
             // Partial index on rows that have not been relayed yet.
             entity.HasIndex(e => e.PublishedAt)

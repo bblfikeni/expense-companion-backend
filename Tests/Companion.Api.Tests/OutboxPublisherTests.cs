@@ -150,6 +150,7 @@ public sealed class OutboxPublisherTests(PostgresFixture postgres)
 
             var row = Assert.Single(await ReadRowsAsync(host.Services));
             Assert.Equal(11, row.Attempts);
+            Assert.Null(row.NextAttemptAt);
             Assert.Equal(2, bus.ReceiptUploadAttempts);
             Assert.Single(bus.PublishedMessages);
         }
