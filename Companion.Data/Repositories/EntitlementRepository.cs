@@ -34,7 +34,7 @@ public sealed class EntitlementRepository(CompanionDbContext db, EntitlementOpti
 
     public async Task<bool?> CanEditAsync(Guid profileId, Guid expenseId, CancellationToken ct)
     {
-        var expense = await db.Expenses.AsNoTracking().Where(e => e.PublicId == expenseId &&
+        var expense = await db.Expenses.AsNoTracking().Where(e => e.PublicId == expenseId && e.Status != Expense.ExpiredDraftStatus &&
                 MemberWorkspace(profileId).Any(m => m.WorkspaceId == e.WorkspaceId))
             .Select(e => new { e.Id, e.WorkspaceId, e.CreatedAt }).SingleOrDefaultAsync(ct);
         if (expense is null)

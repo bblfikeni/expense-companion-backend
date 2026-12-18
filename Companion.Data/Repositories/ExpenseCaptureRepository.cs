@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Data.Repositories;
 
-public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementRepository entitlements)
+public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementRepository entitlements, TimeProvider clock)
 {
     public Task<CaptureInitialization> InitializeAsync(Guid profileId, Guid requestId, Guid? workspaceId, CancellationToken ct)
         => db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
@@ -29,14 +29,23 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementR
                 return new CaptureInitialization(CaptureInitializationOutcome.WorkspaceUnavailable);
             }
 
-            var existing = await db.Expenses.AsNoTracking()
-                .SingleOrDefaultAsync(e => e.CaptureRequestId == requestId, attemptToken);
+            var existing = await db.Expenses.FromSqlInterpolated($"""
+                SELECT * FROM expenses WHERE capture_request_id = {requestId} FOR UPDATE
+                """).SingleOrDefaultAsync(attemptToken);
             if (existing is not null)
             {
+                if (existing.WorkspaceId != workspaceIds[0])
+                    return new CaptureInitialization(CaptureInitializationOutcome.RequestUnavailable);
+                if (existing.Status == Expense.ExpiredDraftStatus)
+                    return new CaptureInitialization(CaptureInitializationOutcome.Expired);
+
+                if (existing.Status is "None" or "Uploaded")
+                {
+                    existing.DraftLastActivityAt = clock.GetUtcNow();
+                    await db.SaveChangesAsync(attemptToken);
+                }
                 await transaction.CommitAsync(attemptToken);
-                return existing.WorkspaceId == workspaceIds[0]
-                    ? new CaptureInitialization(CaptureInitializationOutcome.Existing, existing)
-                    : new CaptureInitialization(CaptureInitializationOutcome.RequestUnavailable);
+                return new CaptureInitialization(CaptureInitializationOutcome.Existing, existing);
             }
 
             if (await entitlements.ReserveExpenseSlotAsync(workspaceIds[0], attemptToken) is not { } now)
@@ -46,6 +55,7 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementR
             {
                 WorkspaceId = workspaceIds[0],
                 CreatedAt = now,
+                DraftLastActivityAt = now,
                 Status = "None",
                 CaptureRequestId = requestId,
             };
@@ -73,6 +83,8 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementR
                 await transaction.RollbackAsync(attemptToken);
                 return CaptureSubmissionOutcome.NotFound;
             }
+            if (expense.Status == Expense.ExpiredDraftStatus)
+                return CaptureSubmissionOutcome.Expired;
             if (!await entitlements.CanEditAsync(expense, attemptToken))
                 return CaptureSubmissionOutcome.ReadOnly;
             if (expense.Status == "Processing")
@@ -81,7 +93,7 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementR
                 return CaptureSubmissionOutcome.AlreadySubmitted;
             }
             if (expense.Status == "Recorded" && await db.ExpenseExtractions
-                .AnyAsync(item => item.ExpenseId == expense.Id, attemptToken))
+                .AnyAsync(item => item.ExpenseId == expense.Id && item.OcrEngine == ExpenseExtraction.PrimaryEngine, attemptToken))
             {
                 await transaction.CommitAsync(attemptToken);
                 return CaptureSubmissionOutcome.AlreadyRecorded;
@@ -106,5 +118,5 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementR
 }
 
 public sealed record CaptureInitialization(CaptureInitializationOutcome Outcome, Expense? Expense = null);
-public enum CaptureInitializationOutcome { Created, Existing, WorkspaceUnavailable, RequestUnavailable, QuotaReached }
-public enum CaptureSubmissionOutcome { Queued, AlreadySubmitted, AlreadyRecorded, NotFound, Empty, InvalidStatus, ReadOnly }
+public enum CaptureInitializationOutcome { Created, Existing, WorkspaceUnavailable, RequestUnavailable, QuotaReached, Expired }
+public enum CaptureSubmissionOutcome { Queued, AlreadySubmitted, AlreadyRecorded, NotFound, Empty, InvalidStatus, ReadOnly, Expired }

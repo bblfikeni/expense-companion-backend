@@ -110,6 +110,6 @@ public sealed class TesseractOcrEngine(
     public void Dispose() => _slots.Dispose();
 }
 
-public sealed class OcrTimeout() : TimeoutException("Tesseract exceeded the configured OCR timeout.");
+public sealed class OcrTimeout() : TimeoutException("The OCR engine exceeded its configured timeout.");
 
 public sealed class OcrProcessException(string message) : Exception(message);

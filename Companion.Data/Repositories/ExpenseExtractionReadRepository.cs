@@ -1,3 +1,4 @@
+using Companion.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Data.Repositories;
@@ -10,14 +11,14 @@ public sealed class ExpenseExtractionReadRepository(CompanionDbContext db)
             from item in db.Expenses.AsNoTracking()
             join membership in db.WorkspaceMemberships.AsNoTracking() on item.WorkspaceId equals membership.WorkspaceId
             join profile in db.Users.AsNoTracking() on membership.ProfileId equals profile.Id
-            where item.PublicId == expenseId && profile.PublicId == profileId
+            where item.PublicId == expenseId && profile.PublicId == profileId && item.Status != Expense.ExpiredDraftStatus
             select new { item.Id, item.PublicId, item.Status })
             .SingleOrDefaultAsync(ct);
         if (expense is null)
             return null;
 
         var result = await db.ExpenseExtractions.AsNoTracking()
-            .Where(extraction => extraction.ExpenseId == expense.Id)
+            .Where(extraction => extraction.ExpenseId == expense.Id && extraction.OcrEngine == ExpenseExtraction.PrimaryEngine)
             .OrderByDescending(extraction => extraction.CompletedAt)
             .ThenByDescending(extraction => extraction.Id)
             .Select(extraction => new ExpenseExtractionResponse(

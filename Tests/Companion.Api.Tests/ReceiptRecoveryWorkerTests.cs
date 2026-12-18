@@ -74,7 +74,8 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
         var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
@@ -157,7 +158,8 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new BlockingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
         var first = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
@@ -236,7 +238,8 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
         var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
@@ -275,7 +278,8 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
         var ocr = new FailOnceOcr();
         var clock = new TestClock(DateTimeOffset.UtcNow);
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, clock, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, clock, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus();
         var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, clock, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);
@@ -340,7 +344,8 @@ public sealed class ReceiptRecoveryWorkerTests(PostgresFixture postgres)
 
         var ocr = new CountingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System, NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new RecoveryBus(processor);
         var worker = new ReceiptRecoveryWorker(new ReceiptExtractionRepository(factory), processor, bus, TimeProvider.System, settings,
             NullLogger<ReceiptRecoveryWorker>.Instance);

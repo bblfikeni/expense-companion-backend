@@ -10,7 +10,7 @@ public sealed class ExtractionAccessRepository(
     private const string Query = """
         WITH extraction_column AS (
             SELECT unnest(ARRAY[
-                'expense_id', 'expense_public_id', 'image_set_hash', 'status', 'overall_confidence',
+                'expense_id', 'expense_public_id', 'image_set_hash', 'ocr_engine', 'status', 'overall_confidence',
                 'review_required', 'started_at', 'attempt_count', 'next_attempt_at', 'completed_at',
                 'rejection_reason', 'vendor', 'invoice_reference', 'suggested_document_type',
                 'expense_date', 'total_amount_cents', 'vat_amount_cents', 'vat_number',
@@ -34,7 +34,7 @@ public sealed class ExtractionAccessRepository(
             AND NOT EXISTS (
                 SELECT FROM extraction_column
                 WHERE has_column_privilege('public.expense_extractions', name, 'INSERT') IS NOT TRUE
-                    OR (name NOT IN ('expense_id', 'expense_public_id', 'image_set_hash', 'rejection_reason')
+                    OR (name NOT IN ('expense_id', 'expense_public_id', 'image_set_hash', 'ocr_engine', 'rejection_reason')
                         AND has_column_privilege('public.expense_extractions', name, 'UPDATE') IS NOT TRUE)
             )
             AND NOT EXISTS (

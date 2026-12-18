@@ -94,7 +94,7 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
                 SELECT e.* FROM expenses e
                 JOIN workspace_memberships m ON m.workspace_id = e.workspace_id
                 JOIN profiles p ON p.id = m.profile_id
-                WHERE e.public_id = {expenseId} AND p.public_id = {profile}
+                WHERE e.public_id = {expenseId} AND p.public_id = {profile} AND e.status <> {Expense.ExpiredDraftStatus}
                 FOR UPDATE OF e FOR SHARE OF m
                 """).SingleOrDefaultAsync(attemptToken);
             if (expense is null) return ExpenseReviewOutcome.NotFound;
@@ -105,6 +105,7 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
 
             if (expense.Status != "Processing" ||
                 !await db.ExpenseExtractions.AnyAsync(item => item.ExpenseId == expense.Id &&
+                    item.OcrEngine == ExpenseExtraction.PrimaryEngine &&
                     (item.Status == ExpenseExtractionStatus.NeedsReview || item.Status == ExpenseExtractionStatus.Failed), attemptToken))
                 return ExpenseReviewOutcome.Processing;
 

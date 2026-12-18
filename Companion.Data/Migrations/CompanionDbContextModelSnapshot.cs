@@ -145,6 +145,12 @@ namespace Companion.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("document_type");
 
+                    b.Property<DateTimeOffset>("DraftLastActivityAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("draft_last_activity_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
                     b.Property<DateOnly?>("ExpenseDate")
                         .HasColumnType("date")
                         .HasColumnName("expense_date");
@@ -199,6 +205,10 @@ namespace Companion.Data.Migrations
                     b.HasIndex("PublicId")
                         .IsUnique()
                         .HasDatabaseName("ix_expenses_public_id");
+
+                    b.HasIndex("DraftLastActivityAt", "Id")
+                        .HasDatabaseName("ix_expenses_draft_last_activity_at_id")
+                        .HasFilter("status IN ('None', 'Uploaded')");
 
                     b.HasIndex("WorkspaceId", "CreatedAt", "Id")
                         .HasDatabaseName("ix_expenses_workspace_id_created_at_id");
@@ -261,6 +271,14 @@ namespace Companion.Data.Migrations
                     b.Property<DateTimeOffset?>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("next_attempt_at");
+
+                    b.Property<string>("OcrEngine")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasDefaultValue("Tesseract")
+                        .HasColumnName("ocr_engine");
 
                     b.Property<double>("OverallConfidence")
                         .HasColumnType("double precision")
@@ -326,19 +344,19 @@ namespace Companion.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_expense_extractions");
 
-                    b.HasIndex("ExpensePublicId")
-                        .IsUnique()
-                        .HasDatabaseName("ix_expense_extractions_expense_public_id");
-
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_expense_extractions_status");
 
-                    b.HasIndex("ExpenseId", "ImageSetHash")
-                        .IsUnique()
-                        .HasDatabaseName("ix_expense_extractions_expense_id_image_set_hash");
-
                     b.HasIndex("ExpenseId", "Status")
                         .HasDatabaseName("ix_expense_extractions_expense_id_status");
+
+                    b.HasIndex("ExpenseId", "ImageSetHash", "OcrEngine")
+                        .IsUnique()
+                        .HasDatabaseName("ix_expense_extractions_expense_id_image_set_hash_ocr_engine");
+
+                    b.HasIndex("ExpensePublicId", "OcrEngine", "ImageSetHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_expense_extractions_expense_public_id_ocr_engine_image_set_");
 
                     b.ToTable("expense_extractions", (string)null);
                 });

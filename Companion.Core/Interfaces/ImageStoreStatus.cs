@@ -8,5 +8,6 @@ public enum ImageStoreStatus
     InvalidStatus,
     LimitReached,
     InvalidPage,
-    ReadOnly
+    ReadOnly,
+    Expired
 }

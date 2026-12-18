@@ -6,7 +6,6 @@
     <!-- Web host / OpenAPI (built-in .NET 10 OpenAPI + Swagger UI) -->
     <PackageVersion Include="Microsoft.AspNetCore.OpenAPI" Version="10.0.13" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageVersion Include="SixLabors.ImageSharp" Version="4.1.4" />
     <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerUI" Version="10.3.0" />
     <!-- Persistence: EF Core 10, PostgreSQL provider, ASP.NET Core Identity and snake_case naming. -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
@@ -22,6 +21,7 @@
     <PackageVersion Include="Serilog.Sinks.Seq" Version="9.1.0" />
     <!-- Worker services (Generic Host) -->
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.0.0" />
     <PackageVersion Include="Polly.Core" Version="8.4.2" />
     <!-- Tests -->

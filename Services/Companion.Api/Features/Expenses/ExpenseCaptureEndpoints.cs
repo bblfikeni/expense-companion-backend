@@ -20,7 +20,7 @@ public static class ExpenseCaptureEndpoints
             .Produces<ExpenseCaptureResponse>(201)
             .Produces<ExpenseCaptureResponse>(200)
             .ProducesProblem(400)
-            .Produces(401).Produces(403).ProducesProblem(409);
+            .Produces(401).Produces(403).ProducesProblem(409).ProducesProblem(410);
 
         app.MapPost("/api/expenses/{expenseId:guid}/submit", async (
             Guid expenseId, HttpContext context, ExpenseCaptureRepository repository, TimeProvider clock, CancellationToken ct) =>
@@ -30,7 +30,7 @@ public static class ExpenseCaptureEndpoints
             .WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense))
             .Produces<ExpenseCaptureResponse>(202)
             .Produces<ExpenseCaptureResponse>(200)
-            .Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409);
+            .Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410);
     }
 
     private static async Task<IResult> Initialize(
@@ -48,6 +48,7 @@ public static class ExpenseCaptureEndpoints
             CaptureInitializationOutcome.RequestUnavailable => Results.Problem(statusCode: 409, title: "This capture request ID is unavailable."),
             CaptureInitializationOutcome.Existing => Results.Ok(new ExpenseCaptureResponse(result.Expense!.PublicId, result.Expense.Status)),
             CaptureInitializationOutcome.QuotaReached => EntitlementMiddleware.ExpenseLimit(),
+            CaptureInitializationOutcome.Expired => ExpiredDraft(),
             _ => Results.Created($"/api/expenses/{result.Expense!.PublicId}", new ExpenseCaptureResponse(result.Expense.PublicId, result.Expense.Status)),
         };
     }
@@ -86,8 +87,14 @@ public static class ExpenseCaptureEndpoints
             CaptureSubmissionOutcome.Empty => Results.Problem(statusCode: 409, title: "Add at least one image before submitting."),
             CaptureSubmissionOutcome.InvalidStatus => Results.Problem(statusCode: 409, title: "This expense cannot be submitted."),
             CaptureSubmissionOutcome.ReadOnly => EntitlementMiddleware.ReadOnlyExpense(),
+            CaptureSubmissionOutcome.Expired => ExpiredDraft(),
             CaptureSubmissionOutcome.AlreadyRecorded => Results.Ok(new ExpenseCaptureResponse(expenseId, "Recorded")),
             _ => Results.Accepted($"/api/expenses/{expenseId}", new ExpenseCaptureResponse(expenseId, "Processing")),
         };
     }
+
+    internal static IResult ExpiredDraft()
+        => Results.Problem(statusCode: 410, title: "This receipt draft expired.",
+            detail: "Start a new capture and upload the receipt again.",
+            extensions: new Dictionary<string, object?> { ["code"] = "receipt_draft_expired" });
 }

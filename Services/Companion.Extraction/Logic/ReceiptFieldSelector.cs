@@ -28,7 +28,7 @@ public static class ReceiptFieldSelector
     internal const string PartyHeadingPattern = LineStart + "(?<supplier>" + SupplierPartyLabelPattern + @")\b|^[ \t]*" + CustomerLabelPattern + @"\b";
     internal const string SupplierPartyPattern = "^" + SupplierPartyLabelPattern + "$";
     private const string VatNumberLabel =
-        @"(?:(?:vat|btw)[ \t]*(?:(?:reg(?:istration)?\.?|registrasie|vendor)[ \t]*)?(?:number|no\.?|nr\.?|nommer|#)|vendor[ \t]+(?:number|no\.?|#))";
+        @"(?:(?:vat|btw)[ \t]*(?:[-\u2010\u2011][ \t]*)?(?:(?:reg(?:istration)?\.?|registrasie|vendor)[ \t]*)?(?:number|no\.?|nr\.?|nommer|#)|vendor[ \t]+(?:number|no\.?|#))";
     private const string VatPartyLabel = "(?:" + SupplierPartyLabelPattern + "|" + CustomerLabelPattern + @")[ \t]*[:=-]?[ \t]*";
     private const string VatNumberPattern = @"(?m)(?:^[ \t]*|(?<!\S)(?=" + VatPartyLabel + VatNumberLabel +
         "))(?:(?<party>" + SupplierPartyLabelPattern + "|" + CustomerLabelPattern +

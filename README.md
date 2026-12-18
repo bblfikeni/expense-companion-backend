@@ -433,13 +433,15 @@ their regular virtual host, and configure a verified sender and API key.
 
 ## Notes
 
-- Image storage decision: the MVP stores receipt image metadata and bytes in
-  separate PostgreSQL tables, not Cloudflare R2. This supersedes direct client
-  uploads to R2 using presigned URLs; PostgreSQL Large Objects are not used.
-  The frontend must upload images through the API and fetch content with its
-  bearer token before rendering blob URLs. Extraction must read metadata and
-  bytes from the database using a narrowly scoped read-only role and compute
-  image set hashes from ordered image hashes. Monitor database and backup size.
+- [PaddleOCR shadow mode and benchmark](docs/ocr-shadow-benchmark.md) covers the
+  optional self-hosted PP-OCRv5 service, the labelled receipt harness and its
+  measurements. Tesseract remains the expense review engine.
+
+- Receipt image metadata and bytes live in separate PostgreSQL tables behind
+  `IImageStore`. Uploads are capped at 5 MiB per image. The API expires
+  unsubmitted drafts after seven days of inactivity by default. The
+  [storage and licence audit](docs/free-tier-gaps.md) documents the retention
+  settings, the growth estimate and remaining capability gaps.
 
 - Every service calls `builder.Configuration.AddCompanionAppSettings(builder.Environment)`
   from `Companion.Configuration`. It loads `appsettings.json` and optional

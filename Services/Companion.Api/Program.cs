@@ -123,6 +123,8 @@ try
     builder.Services.AddSingleton(contactDelivery);
     var images = builder.Configuration.GetSection(ImageOptions.SectionName).Get<ImageOptions>() ?? new ImageOptions();
     images.Validate();
+    builder.Services.AddSingleton(images);
+    builder.Services.AddHostedService<ImageDraftCleanupWorker>();
     var database = builder.Configuration.GetSection(DatabaseStartupOptions.SectionName).Get<DatabaseStartupOptions>() ?? new DatabaseStartupOptions();
 
     var app = builder.Build();

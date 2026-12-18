@@ -8,6 +8,7 @@ using System.Text.Json;
 using Companion.Api.Options;
 using Companion.Api.Features.Images;
 using Companion.Api.Tests.Infrastructure;
+using Companion.Core.Interfaces;
 using Companion.Data;
 using Companion.Data.Models;
 using Companion.Events;
@@ -17,6 +18,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Companion.Api.Tests;
@@ -74,6 +76,102 @@ public sealed class ImageApiTests(PostgresFixture postgres) : IAsyncLifetime
         file.Headers.ContentType = new MediaTypeHeaderValue(type);
         form.Add(file, "file", "receipt.png");
         return form;
+    }
+
+    [Fact]
+    public async Task CleanupExpiresOnlyInactiveDraftsAndMakesCaptureRetriesExplicit()
+    {
+        Authenticate(_ownerToken);
+        using var uploaded = await _client.PostAsync(Path, Upload(Png));
+        uploaded.EnsureSuccessStatusCode();
+        var image = (await uploaded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("public_id").GetGuid();
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+        var old = await db.Expenses.SingleAsync();
+        var workspace = await db.Workspaces.SingleAsync();
+        var now = DateTimeOffset.UtcNow;
+        var requestId = Guid.NewGuid();
+        old.CaptureRequestId = requestId;
+        old.DraftLastActivityAt = now;
+        old.Notes = "Abandoned data";
+        var active = new Expense { WorkspaceId = workspace.Id, DraftLastActivityAt = now.AddDays(4) };
+        var processing = new Expense { WorkspaceId = workspace.Id, Status = "Processing", DraftLastActivityAt = now };
+        var recorded = new Expense { WorkspaceId = workspace.Id, Status = "Recorded", DraftLastActivityAt = now };
+        var empty = new Expense { WorkspaceId = workspace.Id, DraftLastActivityAt = now };
+        var uploader = await db.Users.Where(user => user.FullName == "Owner").Select(user => user.Id).SingleAsync();
+        foreach (var expense in new[] { active, processing, recorded })
+        {
+            db.ExpenseImages.Add(new ExpenseImage
+            {
+                Expense = expense, UploadedByProfileId = uploader, PageNo = 1, ContentType = "image/png",
+                SizeBytes = Png.Length, Width = 1, Height = 1, Sha256 = new string('a', 64), CreatedAt = now,
+                Blob = new ExpenseImageBlob { Content = Png },
+            });
+        }
+        db.Expenses.Add(empty);
+        await db.SaveChangesAsync();
+
+        var scopeFactory = _factory.Services.GetRequiredService<IServiceScopeFactory>();
+        var worker = new ImageDraftCleanupWorker(scopeFactory, new ImageOptions { DraftCleanupBatchSize = 1 },
+            new FixedClock(now.AddDays(10)), NullLogger<ImageDraftCleanupWorker>.Instance);
+        await worker.CleanAsync(default);
+        await worker.CleanAsync(default);
+
+        db.ChangeTracker.Clear();
+        var stored = await db.Expenses.ToDictionaryAsync(expense => expense.Id);
+        Assert.Equal(Expense.ExpiredDraftStatus, stored[old.Id].Status);
+        Assert.Equal(Expense.ExpiredDraftStatus, stored[empty.Id].Status);
+        Assert.Equal(requestId, stored[old.Id].CaptureRequestId);
+        Assert.Null(stored[old.Id].Notes);
+        Assert.Equal("None", stored[active.Id].Status);
+        Assert.Equal("Processing", stored[processing.Id].Status);
+        Assert.Equal("Recorded", stored[recorded.Id].Status);
+        Assert.Equal(3, await db.ExpenseImageBlobs.CountAsync());
+
+        using var gone = await _client.PostAsJsonAsync("/api/expenses", new { requestId, workspaceId = workspace.PublicId });
+        Assert.Equal(HttpStatusCode.Gone, gone.StatusCode);
+        Assert.Equal("receipt_draft_expired", (await gone.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var uploadAgain = await _client.PostAsync(Path, Upload(Png));
+        Assert.Equal(HttpStatusCode.Gone, uploadAgain.StatusCode);
+        using var submit = await _client.PostAsync($"/api/expenses/{_expense}/submit", null);
+        Assert.Equal(HttpStatusCode.Gone, submit.StatusCode);
+        using var content = await _client.GetAsync($"{Path}/{image}/content");
+        Assert.Equal(HttpStatusCode.NotFound, content.StatusCode);
+        using var extraction = await _client.GetAsync($"/api/expenses/{_expense}/extraction");
+        Assert.Equal(HttpStatusCode.NotFound, extraction.StatusCode);
+        Authenticate(_otherToken);
+        using var other = await _client.GetAsync(Path);
+        Assert.Equal(HttpStatusCode.NotFound, other.StatusCode);
+    }
+
+    [Fact]
+    public async Task CleanupSkipsALockedDraftAndHonorsRecentUploadActivity()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IImageStore>();
+        var db = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+        var expense = await db.Expenses.SingleAsync();
+        expense.DraftLastActivityAt = DateTimeOffset.UtcNow.AddDays(-8);
+        await db.SaveChangesAsync();
+
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM expenses WHERE id = {expense.Id} FOR UPDATE");
+            Assert.Equal(0, await store.ExpireAbandonedDraftsAsync(DateTimeOffset.UtcNow.AddDays(-7), 10, default));
+            await transaction.CommitAsync();
+        }
+
+        Authenticate(_ownerToken);
+        using var upload = await _client.PostAsync(Path, Upload(Png));
+        upload.EnsureSuccessStatusCode();
+        Assert.Equal(0, await store.ExpireAbandonedDraftsAsync(DateTimeOffset.UtcNow.AddDays(-7), 10, default));
+        Assert.Equal(1, await db.ExpenseImageBlobs.CountAsync());
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private static byte[] PngWithPadding(int size, byte marker = 0)

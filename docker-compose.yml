@@ -172,8 +172,25 @@ services:
     environment:
       # Enable after applying migrations and provisioning the extraction role.
       Extraction__Enabled: ${COMPANION_EXTRACTION_ENABLED:-false}
+      Extraction__PaddleShadow__Enabled: ${COMPANION_PADDLE_SHADOW_ENABLED:-false}
       ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
       RabbitMq__ConnectionString: *local-rabbitmq
+    networks: [default, ocr-shadow]
+
+  paddle-ocr:
+    profiles: [ocr-shadow]
+    init: true
+    build: ./Services/Companion.PaddleOcr
+    cpus: 1.0
+    mem_limit: 1536m
+    networks: [ocr-shadow]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 45s
 
   notification:
     profiles: [app]
@@ -255,11 +272,12 @@ services:
     build: *extraction-build
     environment:
       Extraction__Enabled: "true"
+      Extraction__PaddleShadow__Enabled: ${COMPANION_PADDLE_SHADOW_ENABLED:-false}
       ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
       RabbitMq__ConnectionString: ${COMPANION_EXTRACTION_RABBITMQ:-}
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
       Health__WorkerReadyFile: /run/companion-health/subscribed
-    networks: [backend]
+    networks: [backend, ocr-shadow]
 
   companion-notification:
     <<: *worker
@@ -301,6 +319,8 @@ volumes:
   mailpit-data:
 
 networks:
+  ocr-shadow:
+    internal: true
   frontend:
     external: true
     name: ${COMPANION_FRONTEND_NETWORK:-ict-tender-prod_frontend-net}

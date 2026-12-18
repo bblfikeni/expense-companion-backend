@@ -47,7 +47,8 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
         var draft = await SeedAsync(factory, "Uploaded", first);
         var ocr = new RecordingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions { Enabled = true });
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         var bus = new ExtractionWorkerTests.RecordingBus();
         using var worker = new ExtractionWorker(bus, processor, settings, NullLogger<ExtractionWorker>.Instance);
@@ -95,7 +96,8 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
 
         var ocr = new RecordingOcr();
         var settings = Microsoft.Extensions.Options.Options.Create(new ExtractionOptions());
-        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory), ocr, settings, TimeProvider.System,
+        var processor = new ReceiptExtractionProcessor(new ReceiptExtractionRepository(factory),
+            host.Services.GetRequiredService<IServiceScopeFactory>(), ocr, settings, TimeProvider.System,
             NullLogger<ReceiptExtractionProcessor>.Instance);
         await processor.ProcessAsync(Event(expense.PublicId), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -109,6 +111,32 @@ public sealed class ExtractionPipelineVerificationTests(PostgresFixture postgres
         Assert.Equal("2026-01-02", suggestion.ExpenseDate);
         Assert.Equal(92814, suggestion.TotalAmountCents);
         Assert.Equal(6472, suggestion.VatAmountCents);
+    }
+
+    [Fact]
+    public async Task NewerShadowSuggestionsCannotOverrideThePrimaryReadModel()
+    {
+        using var host = CompanionHosts.Build(await postgres.CreateEmptyDatabaseAsync());
+        await host.ApplyCompanionMigrationsAsync();
+        var factory = host.Services.GetRequiredService<IDbContextFactory<CompanionDbContext>>();
+        var expense = await SeedAsync(factory, "Processing", ImageBytes);
+        await using var db = await factory.CreateDbContextAsync();
+        var profile = await db.Users.SingleAsync();
+        db.WorkspaceMemberships.Add(new WorkspaceMembership { WorkspaceId = expense.WorkspaceId, ProfileId = profile.Id });
+        var now = DateTimeOffset.UtcNow;
+        foreach (var engine in new[] { ExpenseExtraction.PrimaryEngine, ExpenseExtraction.ShadowEngine })
+        {
+            db.ExpenseExtractions.Add(new ExpenseExtraction
+            {
+                ExpenseId = expense.Id, ExpensePublicId = expense.PublicId, ImageSetHash = SetHash(ImageBytes),
+                OcrEngine = engine, Vendor = engine, Status = ExpenseExtractionStatus.NeedsReview,
+                StartedAt = now, CompletedAt = engine == ExpenseExtraction.PrimaryEngine ? now : now.AddMinutes(1),
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var result = await new ExpenseExtractionReadRepository(db).FindAsync(profile.PublicId, expense.PublicId, default);
+        Assert.Equal(ExpenseExtraction.PrimaryEngine, result?.Vendor);
     }
 
     [UnixTheory]

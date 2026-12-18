@@ -58,6 +58,15 @@ internal static class Program
             builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
             builder.Services.AddSingleton<ReceiptExtractionProcessor>();
             builder.Services.AddSingleton<IReceiptExtractionProcessor>(sp => sp.GetRequiredService<ReceiptExtractionProcessor>());
+            var shadow = builder.Configuration.GetSection(PaddleShadowOptions.SectionName).Get<PaddleShadowOptions>()
+                ?? new PaddleShadowOptions();
+            if (shadow.Enabled)
+            {
+                shadow.Validate();
+                builder.Services.AddSingleton(shadow);
+                builder.Services.AddSingleton(_ => new PaddleOcrEngine(PaddleOcrEngine.CreateClient(), shadow));
+                builder.Services.AddHostedService<PaddleShadowWorker>();
+            }
             var health = builder.Configuration.GetSection(WorkerHealthOptions.SectionName).Get<WorkerHealthOptions>() ?? new WorkerHealthOptions();
             health.Validate();
             builder.Services.AddSingleton(health);

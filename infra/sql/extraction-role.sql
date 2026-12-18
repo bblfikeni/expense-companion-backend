@@ -22,7 +22,7 @@ GRANT SELECT ON public.expenses, public.expense_images, public.expense_image_blo
 GRANT EXECUTE ON FUNCTION public.lock_extraction_expense(integer) TO extraction_svc;
 
 GRANT INSERT (
-    expense_id, expense_public_id, image_set_hash, status, overall_confidence,
+    expense_id, expense_public_id, image_set_hash, ocr_engine, status, overall_confidence,
     review_required, started_at, attempt_count, next_attempt_at, completed_at,
     rejection_reason, vendor, invoice_reference, suggested_document_type, expense_date, total_amount_cents, vat_amount_cents, vat_number,
     vendor_confidence, date_confidence, total_confidence, vat_amount_confidence,

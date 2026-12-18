@@ -79,6 +79,8 @@ public sealed class ReceiptFieldHardeningTests
     [InlineData("VAT #")]
     [InlineData("VAT Vendor No")]
     [InlineData("Vendor No.")]
+    [InlineData("BTW-nommer")]
+    [InlineData("BTW‑nommer")]
     public void RecognizesSupplierVatAliasesAndNormalizesSpaces(string label) =>
         Assert.Equal("4123456789", Parse($"{label} 412 345 6789").VatNumber);
 
@@ -103,6 +105,7 @@ public sealed class ReceiptFieldHardeningTests
         Assert.DoesNotContain("Private Buyer", json);
         Assert.DoesNotContain("Private Trading Name", json);
         Assert.Null(Parse("Customer VAT # 4234567890\nTotal R115.00").VatNumber);
+        Assert.Null(Parse("Kliënt BTW-nommer 4234567890\nTotaal R115.00").VatNumber);
     }
 
     [Fact]

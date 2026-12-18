@@ -167,6 +167,7 @@ public class CompanionDbContext
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.Property(e => e.ImageSetHash).HasColumnType("varchar(64)");
+            entity.Property(e => e.OcrEngine).HasMaxLength(50).HasDefaultValue(ExpenseExtraction.PrimaryEngine);
 
             entity.Property(e => e.OverallConfidence).HasColumnName("overall_confidence").HasColumnType("double precision");
 
@@ -197,11 +198,11 @@ public class CompanionDbContext
             entity.Property(e => e.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
 
             // Indexes
-            entity.HasIndex(e => e.ExpensePublicId).IsUnique();
+            entity.HasIndex(e => new { e.ExpensePublicId, e.OcrEngine, e.ImageSetHash }).IsUnique();
 
             entity.HasIndex(e => new { e.ExpenseId, e.Status });
 
-            entity.HasIndex(e => new { e.ExpenseId, e.ImageSetHash }).IsUnique();
+            entity.HasIndex(e => new { e.ExpenseId, e.ImageSetHash, e.OcrEngine }).IsUnique();
 
             });
 
@@ -263,7 +264,10 @@ public class CompanionDbContext
             entity.HasIndex(e => e.PublicId).IsUnique();
             entity.HasIndex(e => e.CaptureRequestId).IsUnique();
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.Property(e => e.DraftLastActivityAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.HasIndex(e => new { e.WorkspaceId, e.CreatedAt, e.Id });
+            entity.HasIndex(e => new { e.DraftLastActivityAt, e.Id })
+                .HasFilter("status IN ('None', 'Uploaded')");
             entity.HasOne(e => e.Workspace).WithMany().HasForeignKey(e => e.WorkspaceId).OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<ExpenseImage>(entity =>

@@ -113,7 +113,7 @@ Capture flow, Export/Reports, Account/Privacy, Billing/Upgrade, Email verificati
 | EX-02 | Reject pro-forma / quote / estimate as invalid tax invoices | **[Decided]** |
 | EX-03 | Support English and Afrikaans, faded/skewed thermal receipts | **[Decided]** |
 | EX-04 | Self-hosted open-source OCR preferred; no data leaving own infrastructure | **[Decided]** preference; engine **[Open]** (research in progress) |
-| EX-05 | Server-side contrast clean-up and thumbnails via SixLabors.ImageSharp | **[Decided]** |
+| EX-05 | Server-side contrast clean-up and generated thumbnails | **[Decided]** capability. See the [free-tier audit](docs/free-tier-gaps.md) for the browser implementation and server-side gaps. |
 | EX-06 | Consumer is idempotent with retry limits and dead-letter queue; writes result columns only (user-entered data wins); uses a narrow DB role | **[Decided]** |
 | EX-07 | Low-confidence results route to manual entry; `entry_origin` records System_OCR / User_Manual / User_Override | **[Decided]** (schema); confidence threshold **[Open]** |
 | EX-08 | Stuck-`Processing` sweeper: 5-minute timeout, 3 retries, runs in the standalone Scheduler service | **[Decided]** |

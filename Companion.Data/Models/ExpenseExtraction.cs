@@ -8,6 +8,9 @@ namespace Companion.Data.Models;
 /// </summary>
 public sealed class ExpenseExtraction
 {
+    public const string PrimaryEngine = "Tesseract";
+    public const string ShadowEngine = "PaddleOCR-PP-OCRv5";
+
     /// <summary>Primary key.</summary>
     public int Id { get; set; }
 
@@ -25,6 +28,8 @@ public sealed class ExpenseExtraction
 
     /// <summary>Hash of the image set for idempotency checks.</summary>
     public string ImageSetHash { get; set; } = null!;
+
+    public string OcrEngine { get; set; } = PrimaryEngine;
 
     /// <summary> true if the result requires user review before final acceptance.</summary>
     public bool ReviewRequired { get; set; }
