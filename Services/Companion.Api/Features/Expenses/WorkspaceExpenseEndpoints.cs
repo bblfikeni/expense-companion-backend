@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Companion.Api.Features.Billing;
 using Companion.Data.Repositories;
 
 namespace Companion.Api.Features.Expenses;
@@ -15,6 +16,37 @@ internal static class WorkspaceExpenseEndpoints
         workspaces.MapGet("", async (ClaimsPrincipal user, WorkspaceExpenseRepository repository, CancellationToken ct) =>
             Results.Ok(await repository.ListWorkspacesAsync(ProfileId(user), ct)));
 
+        workspaces.MapGet("/{workspaceId:guid}/entitlement", async (Guid workspaceId, ClaimsPrincipal user,
+            EntitlementRepository repository, CancellationToken ct) =>
+        {
+            var plan = await repository.FindAsync(ProfileId(user), workspaceId, ct);
+            return plan is null ? Results.NotFound() : Results.Ok(new
+            {
+                tier = plan.Tier.ToString(),
+                plan.TrialEndsAt,
+                billingState = plan.BillingState?.ToString(),
+                monthlyExpenseLimit = plan.HasPremiumFeatures ? (int?)null : WorkspaceEntitlement.FreeExpenseLimit,
+                memberLimit = plan.HasPremiumFeatures ? WorkspaceEntitlement.PremiumMemberLimit : 1,
+                exportFormats = plan.HasPremiumFeatures ? new[] { "pdf", "csv", "docx" } : ["pdf"],
+            });
+        });
+        workspaces.MapPut("/{workspaceId:guid}/members/{profileId:guid}", async (Guid workspaceId, Guid profileId,
+            ClaimsPrincipal user, EntitlementRepository repository, CancellationToken ct) =>
+        {
+            var result = await repository.AddMemberAsync(ProfileId(user), workspaceId, profileId, ct);
+            return result switch
+            {
+                MembershipChange.NotFound => Results.NotFound(),
+                MembershipChange.UpgradeRequired => EntitlementMiddleware.Upgrade("premium_members_required", "Upgrade to Premium to add workspace members."),
+                MembershipChange.SeatLimit => Results.Problem(statusCode: 409, title: "This workspace already has five members."),
+                _ => Results.NoContent(),
+            };
+        }).WithMetadata(new RequiresEntitlement(EntitlementAction.AddMember));
+        workspaces.MapDelete("/{workspaceId:guid}/members/{profileId:guid}", async (Guid workspaceId, Guid profileId,
+            ClaimsPrincipal user, EntitlementRepository repository, CancellationToken ct) =>
+            await repository.RemoveMemberAsync(ProfileId(user), workspaceId, profileId, ct)
+                ? Results.NoContent() : Results.NotFound());
+
         workspaces.MapPut("/{workspaceId:guid}", async (Guid workspaceId, WorkspaceUpdate request,
             ClaimsPrincipal user, WorkspaceExpenseRepository repository, CancellationToken ct) =>
         {
@@ -30,7 +62,8 @@ internal static class WorkspaceExpenseEndpoints
         ledger.MapGet("", List).RequireAuthorization("images:read");
         ledger.MapGet("/{expenseId:guid}", Get).RequireAuthorization("images:read");
         ledger.MapPost("/manual", CreateManual).RequireAuthorization("images:write");
-        ledger.MapPut("/{expenseId:guid}/review", Review).RequireAuthorization("images:write");
+        ledger.MapPut("/{expenseId:guid}/review", Review).RequireAuthorization("images:write")
+            .WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense));
     }
 
     private static async Task<IResult> List(Guid workspaceId, Guid? before, ClaimsPrincipal user,
@@ -55,6 +88,7 @@ internal static class WorkspaceExpenseEndpoints
             ManualExpenseOutcome.NotFound => Results.NotFound(),
             ManualExpenseOutcome.Conflict => Results.Problem(statusCode: 409, title: "This request ID was already used for a different expense submission."),
             ManualExpenseOutcome.Existing => Results.Ok(new ExpenseCaptureResponse(result.Expense!.PublicId, result.Expense.Status)),
+            ManualExpenseOutcome.QuotaReached => EntitlementMiddleware.ExpenseLimit(),
             _ => Results.Created($"/api/expenses/{result.Expense!.PublicId}", new ExpenseCaptureResponse(result.Expense.PublicId, result.Expense.Status)),
         };
     }
@@ -68,6 +102,7 @@ internal static class WorkspaceExpenseEndpoints
             ExpenseReviewOutcome.NotFound => Results.NotFound(),
             ExpenseReviewOutcome.AlreadyRecorded => Results.Problem(statusCode: 409, title: "This expense has already been recorded. Open the saved expense to see its details."),
             ExpenseReviewOutcome.Processing => Results.Problem(statusCode: 409, title: "The receipt is still being processed."),
+            ExpenseReviewOutcome.ReadOnly => EntitlementMiddleware.ReadOnlyExpense(),
             _ => Results.NoContent(),
         };
     }

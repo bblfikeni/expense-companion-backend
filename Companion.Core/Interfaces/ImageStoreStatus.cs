@@ -7,5 +7,6 @@ public enum ImageStoreStatus
     NotFound,
     InvalidStatus,
     LimitReached,
-    InvalidPage
+    InvalidPage,
+    ReadOnly
 }

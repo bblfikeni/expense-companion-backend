@@ -54,6 +54,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("profile_id");
 
+                    b.Property<string>("ProtectedSubscriptionToken")
+                        .HasColumnType("text")
+                        .HasColumnName("protected_subscription_token");
+
                     b.Property<DateTimeOffset?>("ReconciledAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("reconciled_at");
@@ -79,6 +83,10 @@ namespace Companion.Data.Migrations
 
                     b.HasIndex("ProfileId", "Sandbox")
                         .HasDatabaseName("ix_billing_checkouts_profile_id_sandbox");
+
+                    b.HasIndex("Sandbox", "SubscriptionDigest")
+                        .IsUnique()
+                        .HasDatabaseName("ix_billing_checkouts_sandbox_subscription_digest");
 
                     b.ToTable("billing_checkouts", (string)null);
                 });
@@ -126,6 +134,12 @@ namespace Companion.Data.Migrations
                     b.Property<string>("CategoryCode")
                         .HasColumnType("text")
                         .HasColumnName("category_code");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
                     b.Property<string>("DocumentType")
                         .HasColumnType("text")
@@ -186,8 +200,8 @@ namespace Companion.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_expenses_public_id");
 
-                    b.HasIndex("WorkspaceId")
-                        .HasDatabaseName("ix_expenses_workspace_id");
+                    b.HasIndex("WorkspaceId", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_expenses_workspace_id_created_at_id");
 
                     b.ToTable("expenses", (string)null);
                 });
@@ -735,6 +749,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("security_stamp");
 
+                    b.Property<DateTimeOffset?>("TrialStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("trial_started_at");
+
                     b.Property<bool>("TwoFactorEnabled")
                         .HasColumnType("boolean")
                         .HasColumnName("two_factor_enabled");
@@ -876,6 +894,10 @@ namespace Companion.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("BillingProfileId")
+                        .HasColumnType("integer")
+                        .HasColumnName("billing_profile_id");
+
                     b.Property<string>("BusinessType")
                         .HasColumnType("text")
                         .HasColumnName("business_type");
@@ -898,6 +920,9 @@ namespace Companion.Data.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_workspaces");
+
+                    b.HasIndex("BillingProfileId")
+                        .HasDatabaseName("ix_workspaces_billing_profile_id");
 
                     b.HasIndex("PublicId")
                         .IsUnique()
@@ -1177,6 +1202,17 @@ namespace Companion.Data.Migrations
                         .HasConstraintName("fk_refresh_tokens_users_profile_id");
 
                     b.Navigation("Profile");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.Workspace", b =>
+                {
+                    b.HasOne("Companion.Data.Models.Profile", "BillingProfile")
+                        .WithMany()
+                        .HasForeignKey("BillingProfileId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_workspaces_users_billing_profile_id");
+
+                    b.Navigation("BillingProfile");
                 });
 
             modelBuilder.Entity("Companion.Data.Models.WorkspaceMembership", b =>

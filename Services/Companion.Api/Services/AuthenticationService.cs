@@ -64,6 +64,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 FullName = request.FullName.Trim(),
                 PopiaConsentGiven = true,
                 PopiaConsentDate = _clock.GetUtcNow(),
+                TrialStartedAt = _clock.GetUtcNow(),
             };
             // Apply the same password policy to new and existing addresses so a
             // weak-password request cannot reveal whether an account exists.
@@ -213,6 +214,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 EmailConfirmed = true,
                 PopiaConsentGiven = true,
                 PopiaConsentDate = _clock.GetUtcNow(),
+                TrialStartedAt = _clock.GetUtcNow(),
             };
             var createResult = await _users.CreateAsync(profile);
             if (!createResult.Succeeded)

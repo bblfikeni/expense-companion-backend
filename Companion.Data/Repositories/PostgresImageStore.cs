@@ -5,8 +5,14 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Data.Repositories;
 
-public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFactory) : IImageStore
+public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFactory,
+    EntitlementOptions options, BillingEnvironment billing, TimeProvider clock) : IImageStore
 {
+    public PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFactory)
+        : this(contextFactory, new EntitlementOptions(), new BillingEnvironment(Sandbox: true), TimeProvider.System)
+    {
+    }
+
     public const int MaxImages = 10;
     public const int MaxBytes = 5 * 1024 * 1024;
 
@@ -23,6 +29,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             await using var transaction = await db.Database.BeginTransactionAsync(attemptToken);
             var expense = await LockExpense(db, profileId, expenseId, attemptToken);
             if (expense == null) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.NotFound);
+            if (!await CanEditAsync(db, expense, attemptToken)) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.ReadOnly);
             if (!Editable(expense) && expense.Status != "Recorded") return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidStatus);
             var existing = await MetadataQuery(db.ExpenseImages.AsNoTracking().Where(i => i.ExpenseId == expense.Id && i.Sha256 == hash)).SingleOrDefaultAsync(attemptToken);
             if (existing != null)
@@ -76,6 +83,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             await using var transaction = await db.Database.BeginTransactionAsync(attemptToken);
             var expense = await LockExpense(db, profileId, expenseId, attemptToken);
             if (expense == null) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.NotFound);
+            if (!await CanEditAsync(db, expense, attemptToken)) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.ReadOnly);
             if (!Editable(expense)) return new ImageStoreResult<ImageMetadata>(ImageStoreStatus.InvalidStatus);
             var images = await db.ExpenseImages.Include(i => i.UploadedByProfile).Where(i => i.ExpenseId == expense.Id).ToListAsync(attemptToken);
             var image = images.SingleOrDefault(i => i.PublicId == imageId);
@@ -149,6 +157,7 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             await using var transaction = await db.Database.BeginTransactionAsync(attemptToken);
             var expense = await LockExpense(db, profileId, expenseId, attemptToken);
             if (expense == null) return ImageStoreStatus.NotFound;
+            if (!await CanEditAsync(db, expense, attemptToken)) return ImageStoreStatus.ReadOnly;
             if (!Editable(expense)) return ImageStoreStatus.InvalidStatus;
             var images = await db.ExpenseImages.Where(i => i.ExpenseId == expense.Id).OrderBy(i => i.PageNo).ToListAsync(attemptToken);
             var image = images.SingleOrDefault(i => i.PublicId == imageId);
@@ -162,6 +171,9 @@ public class PostgresImageStore(IDbContextFactory<CompanionDbContext> contextFac
             return ImageStoreStatus.Success;
         }, cancellationToken);
     }
+
+    private Task<bool> CanEditAsync(CompanionDbContext db, Expense expense, CancellationToken ct)
+        => new EntitlementRepository(db, options, billing, clock).CanEditAsync(expense, ct);
 
     private static IQueryable<Expense> AuthorizedExpenses(CompanionDbContext db, Guid profileId) =>
         db.Expenses.AsNoTracking().Where(e => db.WorkspaceMemberships.Any(m => m.WorkspaceId == e.WorkspaceId && m.Profile.PublicId == profileId));

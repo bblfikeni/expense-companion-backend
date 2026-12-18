@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Claims;
 using System.Text.Json;
+using Companion.Api.Features.Billing;
 using Companion.Data.Repositories;
 using Companion.Data.Models;
 using Companion.Events;
@@ -26,6 +27,7 @@ public static class ExpenseCaptureEndpoints
                 await Submit(expenseId, context, repository, clock, ct))
             .WithName("SubmitExpenseCapture")
             .RequireAuthorization("images:write")
+            .WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense))
             .Produces<ExpenseCaptureResponse>(202)
             .Produces<ExpenseCaptureResponse>(200)
             .Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409);
@@ -45,6 +47,7 @@ public static class ExpenseCaptureEndpoints
             CaptureInitializationOutcome.WorkspaceUnavailable => Results.Problem(statusCode: 409, title: "Select a workspace you can access to start a receipt."),
             CaptureInitializationOutcome.RequestUnavailable => Results.Problem(statusCode: 409, title: "This capture request ID is unavailable."),
             CaptureInitializationOutcome.Existing => Results.Ok(new ExpenseCaptureResponse(result.Expense!.PublicId, result.Expense.Status)),
+            CaptureInitializationOutcome.QuotaReached => EntitlementMiddleware.ExpenseLimit(),
             _ => Results.Created($"/api/expenses/{result.Expense!.PublicId}", new ExpenseCaptureResponse(result.Expense.PublicId, result.Expense.Status)),
         };
     }
@@ -82,6 +85,7 @@ public static class ExpenseCaptureEndpoints
             CaptureSubmissionOutcome.NotFound => Results.Problem(statusCode: 404, title: "Expense not found"),
             CaptureSubmissionOutcome.Empty => Results.Problem(statusCode: 409, title: "Add at least one image before submitting."),
             CaptureSubmissionOutcome.InvalidStatus => Results.Problem(statusCode: 409, title: "This expense cannot be submitted."),
+            CaptureSubmissionOutcome.ReadOnly => EntitlementMiddleware.ReadOnlyExpense(),
             CaptureSubmissionOutcome.AlreadyRecorded => Results.Ok(new ExpenseCaptureResponse(expenseId, "Recorded")),
             _ => Results.Accepted($"/api/expenses/{expenseId}", new ExpenseCaptureResponse(expenseId, "Processing")),
         };

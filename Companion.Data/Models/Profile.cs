@@ -40,4 +40,5 @@ public class Profile : IdentityUser<int>
 
     /// <summary>Stable public identifier exposed by the API. Database default: gen_random_uuid().</summary>
     public Guid PublicId { get; set; }
+    public DateTimeOffset? TrialStartedAt { get; set; }
 }

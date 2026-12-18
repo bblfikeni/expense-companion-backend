@@ -7,4 +7,6 @@ public class Workspace
     public required string Name { get; set; }
     public string? BusinessType { get; set; }
     public string? VatNumber { get; set; }
+    public int? BillingProfileId { get; set; }
+    public Profile? BillingProfile { get; set; }
 }

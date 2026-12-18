@@ -291,6 +291,9 @@ Environment variables such as `Payfast__Enabled` can override individual setting
 
 - Start with `Enabled=true` and `Sandbox=true` using `MerchantId`, `MerchantKey`
   and `Passphrase` from your Payfast sandbox account.
+- Generate `TokenEncryptionKey` with `openssl rand -base64 32` and keep it in the
+  API secrets. Companion stores the recurring token encrypted and uses its digest
+  to match renewals that omit the checkout reference.
 - Set `MonthlyAmountCents` and `AnnualAmountCents` using integer ZAR cents.
 - Set `ReturnUrl` and `CancelUrl` to the browser’s HTTPS subscription page and
   `NotifyUrl` to the public HTTPS path `/api/billing/payfast/notify` on the API.
@@ -315,6 +318,32 @@ the same payment do not extend the period twice. Sandbox and live billing record
 are separate. The account Settings link opens billing status and checkout. Manage
 subscription cancellation in Payfast and keep the notification endpoint enabled.
 [Payfast custom integration and callback requirements](https://developers.payfast.co.za/documentation/)
+
+### Workspace entitlements
+
+New accounts start a 14-day trial with Premium features. Premium allows unlimited
+expenses, PDF, CSV and DOCX exports, and five workspace members including the
+billing owner. Free allows PDF exports and 20 expense captures per workspace
+per calendar month in South Africa. Manual entries and receipt drafts share the
+allowance. Retrying the same successful create request does not take another slot.
+
+An uncancelled subscription enters `Dunning` at the end of its paid period.
+Premium continues for five days while Payfast retries. If no verified renewal
+arrives, the account enters `PaymentFailed` and the workspace moves to Free.
+A cancelled subscription retains access through the paid period. Verified late
+renewals restore Premium. Configure the trial and grace periods with
+`Entitlements__TrialDays` and `Entitlements__DunningDays`.
+
+On Free, the first 20 items captured in each month retain their normal edit
+permissions. Items above that cutoff remain readable and available in PDF, with
+receipt changes and submission blocked until the workspace returns to Premium.
+Existing members keep their access after downgrade, and adding new members
+requires Premium or an active trial.
+
+The workspace entitlement is available at `GET /api/workspaces/{id}/entitlement`.
+Downloads are available at `/api/workspaces/{id}/exports/{pdf|csv|docx}`.
+The billing owner can add an existing confirmed profile with
+`PUT /api/workspaces/{id}/members/{profileId}` or remove a member with `DELETE`.
 
 `GET /api/images` lists those uploads and requires `images:read`. It returns image
 metadata with the expense ID and a `nextBefore` cursor. The default page contains

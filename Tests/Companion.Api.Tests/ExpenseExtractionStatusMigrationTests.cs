@@ -21,9 +21,14 @@ public sealed class ExpenseExtractionStatusMigrationTests(PostgresFixture postgr
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261209172433_AddReceiptExtractionReferences");
 
-        var expense = new Expense { Workspace = new Workspace { Name = "Status test" }, Status = "Processing" };
-        db.Expenses.Add(expense);
-        await db.SaveChangesAsync();
+        var expensePublicId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH workspace AS (INSERT INTO workspaces (name) VALUES ('Status test') RETURNING id)
+            INSERT INTO expenses (public_id, workspace_id, status, expense_date)
+            SELECT {expensePublicId}, id, 'Processing', DATE '2026-11-15' FROM workspace
+            """);
+        var expenseId = await db.Database.SqlQuery<int>(
+            $"SELECT id AS \"Value\" FROM expenses WHERE public_id = {expensePublicId}").SingleAsync();
 
         const string legacyStatus = "Qualified";
         var started = DateTimeOffset.UtcNow;
@@ -31,10 +36,12 @@ public sealed class ExpenseExtractionStatusMigrationTests(PostgresFixture postgr
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO expense_extractions
                 (expense_id, expense_public_id, status, overall_confidence, image_set_hash, review_required, started_at)
-            VALUES ({expense.Id}, {expense.PublicId}, {legacyStatus}, 0, {hash}, false, {started})
+            VALUES ({expenseId}, {expensePublicId}, {legacyStatus}, 0, {hash}, false, {started})
             """);
 
         await migrator.MigrateAsync();
+        var expense = await db.Expenses.SingleAsync();
+        Assert.Equal(new DateTimeOffset(2026, 11, 14, 22, 0, 0, TimeSpan.Zero), expense.CreatedAt);
 
         var codes = await db.Database.SqlQueryRaw<string>("SELECT code FROM expense_extraction_statuses").ToListAsync();
         Assert.Equal(Enum.GetNames<ExpenseExtractionStatus>().Order(StringComparer.Ordinal), codes.Order(StringComparer.Ordinal));

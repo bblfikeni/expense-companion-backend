@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Companion.Api.Features.Billing;
 using Companion.Core.Interfaces;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
@@ -43,6 +44,7 @@ public static class ImageEndpoints
             await Upload(expenseId, context, store, configured, ct))
             .WithName("UploadExpenseImage")
             .RequireAuthorization("images:write")
+            .WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense))
             .Accepts<ImageUpload>("multipart/form-data", "*/*")
             .Produces<ImageResponse>(201).Produces<ImageResponse>(200)
             .Produces(401).Produces(403).ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(413).ProducesProblem(415);
@@ -98,12 +100,12 @@ public static class ImageEndpoints
                 return Results.Problem(statusCode: 400, title: "Invalid metadata");
             var result = await store.UpdateAsync(profile, expenseId, imageId, hasLabel, label, page, ct);
             return result.Status == ImageStoreStatus.Success ? Results.Ok(ImageResponse.From(result.Value!)) : Error(result.Status);
-        }).WithName("UpdateExpenseImage").RequireAuthorization("images:write").Accepts<ImagePatch>("application/json", "*/*").Produces<ImageResponse>().Produces(401).Produces(403).ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(415);
+        }).WithName("UpdateExpenseImage").RequireAuthorization("images:write").WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense)).Accepts<ImagePatch>("application/json", "*/*").Produces<ImageResponse>().Produces(401).Produces(403).ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(415);
         group.MapDelete("/{imageId:guid}", async (Guid expenseId, Guid imageId, ClaimsPrincipal user, IImageStore store, CancellationToken ct) =>
         {
             var status = await store.DeleteAsync(Profile(user), expenseId, imageId, ct);
             return status == ImageStoreStatus.Success ? Results.NoContent() : Error(status);
-        }).WithName("DeleteExpenseImage").RequireAuthorization("images:write").Produces(204).Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409);
+        }).WithName("DeleteExpenseImage").RequireAuthorization("images:write").WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense)).Produces(204).Produces(401).Produces(403).ProducesProblem(404).ProducesProblem(409);
     }
 
     private static async Task<IResult> Upload(Guid expenseId, HttpContext context, IImageStore store, int limit, CancellationToken ct)
@@ -178,6 +180,7 @@ public static class ImageEndpoints
     {
         ImageStoreStatus.NotFound => Results.Problem(statusCode: 404, title: "Image or expense not found"),
         ImageStoreStatus.InvalidPage => Results.Problem(statusCode: 400, title: "Invalid page number"),
+        ImageStoreStatus.ReadOnly => EntitlementMiddleware.ReadOnlyExpense(),
         ImageStoreStatus.InvalidStatus or ImageStoreStatus.LimitReached => Results.Problem(statusCode: 409, title: "Expense cannot be modified"),
         _ => Results.Problem(statusCode: 500, title: "Image store error")
     };

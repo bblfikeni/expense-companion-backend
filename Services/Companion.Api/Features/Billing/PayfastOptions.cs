@@ -11,6 +11,7 @@ internal sealed class PayfastOptions
     public string MerchantId { get; set; } = "";
     public string MerchantKey { get; set; } = "";
     public string Passphrase { get; set; } = "";
+    public string TokenEncryptionKey { get; set; } = "";
     public string ReturnUrl { get; set; } = "";
     public string CancelUrl { get; set; } = "";
     public string NotifyUrl { get; set; } = "";
@@ -33,6 +34,9 @@ internal sealed class PayfastOptions
             throw new InvalidOperationException("Enabled Payfast billing requires merchant settings, prices, HTTPS URLs and valid notification network settings.");
         if (CheckoutTtlMinutes <= 0 || ReconcilerProfileIds.Contains(Guid.Empty))
             throw new InvalidOperationException("Payfast requires a positive checkout TTL and valid billing operator profile IDs.");
+        Span<byte> key = stackalloc byte[32];
+        if (!Convert.TryFromBase64String(TokenEncryptionKey, key, out var keyLength) || keyLength != key.Length)
+            throw new InvalidOperationException("Payfast:TokenEncryptionKey must be a Base64-encoded 32-byte key.");
     }
 
     public bool IsNotificationSource(IPAddress? remote)

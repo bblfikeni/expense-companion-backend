@@ -59,7 +59,7 @@ public sealed class AuthenticationRepository(CompanionDbContext db)
 
     public Task AssignDefaultWorkspaceAsync(Profile profile, CancellationToken ct)
     {
-        var workspace = new Workspace { PublicId = Guid.NewGuid(), Name = profile.FullName?.Trim() ?? "User" };
+        var workspace = new Workspace { PublicId = Guid.NewGuid(), Name = profile.FullName?.Trim() ?? "User", BillingProfile = profile };
         db.Workspaces.Add(workspace);
         db.WorkspaceMemberships.Add(new WorkspaceMembership { Workspace = workspace, Profile = profile });
         return db.SaveChangesAsync(ct);

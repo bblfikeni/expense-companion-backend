@@ -22,6 +22,7 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
     public async Task ConfiguredCheckoutAndVerifiedNotification_RecordPaymentOnce()
     {
         const string passphrase = "synthetic sandbox phrase";
+        var encryptionKey = RandomNumberGenerator.GetBytes(32);
         var reviewer = Guid.NewGuid();
         var confirmationStub = new ConfirmationStub();
         using var root = new CompanionApiFactory(await postgres.CreateEmptyDatabaseAsync());
@@ -31,6 +32,7 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
             {
                 ["Enabled"] = "true", ["Sandbox"] = "true", ["MerchantId"] = "10000000",
                 ["MerchantKey"] = "synthetic", ["Passphrase"] = passphrase,
+                ["TokenEncryptionKey"] = Convert.ToBase64String(encryptionKey),
                 ["MonthlyAmountCents"] = "9900", ["AnnualAmountCents"] = "98000",
                 ["ReturnUrl"] = "https://web.example.invalid/subscribe",
                 ["CancelUrl"] = "https://web.example.invalid/subscribe",
@@ -103,18 +105,19 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
         Assert.NotEqual(fields.GetProperty("m_payment_id").GetString(), replacementFields.GetProperty("m_payment_id").GetString());
 
         static string Encode(string value) => Uri.EscapeDataString(value).Replace("%20", "+");
+        var token = Guid.NewGuid();
         var values = new Dictionary<string, string>
         {
             ["m_payment_id"] = fields.GetProperty("m_payment_id").GetString()!, ["pf_payment_id"] = "sandbox-fixture",
             ["payment_status"] = "COMPLETE", ["amount_gross"] = "99.00", ["merchant_id"] = "10000000",
-            ["token"] = Guid.NewGuid().ToString(),
+            ["token"] = token.ToString(),
         };
         var payload = string.Join('&', values.Select(pair => $"{pair.Key}={Encode(pair.Value)}"));
         var digest = Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes($"{payload}&passphrase={Encode(passphrase)}")));
 
-        async Task<int> Notify(string signature, IPAddress source)
+        async Task<int> Notify(string signature, IPAddress source, string unsigned = "")
         {
-            var body = Encoding.UTF8.GetBytes($"{payload}&signature={signature}");
+            var body = Encoding.UTF8.GetBytes($"{(unsigned.Length == 0 ? payload : unsigned)}&signature={signature}");
             using var stream = new MemoryStream(body);
             var context = await factory.Server.SendAsync(request =>
             {
@@ -130,6 +133,9 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
 
         Assert.Equal(403, await Notify(digest, IPAddress.Parse("192.0.2.1")));
         Assert.Equal(400, await Notify(new string('0', 32), IPAddress.Loopback));
+        var wrongAmount = payload.Replace("99.00", "1.00", StringComparison.Ordinal);
+        Assert.Equal(400, await Notify(Sign(wrongAmount), IPAddress.Loopback, wrongAmount));
+        Assert.Equal(0, confirmationStub.Attempts);
         Assert.Equal(200, await Notify(digest, IPAddress.Loopback));
         Assert.Equal(2, confirmationStub.Attempts);
         var billing = await browser.GetFromJsonAsync<JsonElement>("/api/billing");
@@ -142,6 +148,47 @@ public sealed class PayfastApiTests(PostgresFixture postgres)
         Assert.Equal(200, await Notify(digest, IPAddress.Loopback));
         var replay = (await browser.GetFromJsonAsync<JsonElement>("/api/billing")).GetProperty("status");
         Assert.Equal(paidThrough, replay.GetProperty("paidThrough").GetDateTimeOffset());
+
+        using var paymentScope = factory.Services.CreateScope();
+        var paymentDb = paymentScope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+        Assert.Single(await paymentDb.BillingPayments.ToListAsync());
+        var subscription = await paymentDb.BillingCheckouts.AsNoTracking().SingleAsync(item => item.PaidThrough != null);
+        var encrypted = Convert.FromBase64String(subscription.ProtectedSubscriptionToken!);
+        var plaintext = new byte[16];
+        using (var cipher = new AesGcm(encryptionKey, 16))
+            cipher.Decrypt(encrypted.AsSpan(0, 12), encrypted.AsSpan(28), encrypted.AsSpan(12, 16),
+                plaintext, subscription.Id.ToByteArray());
+        Assert.Equal(token, new Guid(plaintext));
+
+        values.Remove("m_payment_id");
+        values["pf_payment_id"] = "sandbox-renewal";
+        var renewal = string.Join('&', values.Select(pair => $"{pair.Key}={Encode(pair.Value)}"));
+        Assert.Equal(200, await Notify(Sign(renewal), IPAddress.Loopback, renewal));
+        Assert.Equal(200, await Notify(Sign(renewal), IPAddress.Loopback, renewal));
+        Assert.Equal(2, await paymentDb.BillingPayments.CountAsync());
+        Assert.Equal(paidThrough.AddMonths(1), await paymentDb.BillingCheckouts.Where(item => item.Id == subscription.Id)
+            .Select(item => item.PaidThrough).SingleAsync());
+
+        var replacementId = replacementFields.GetProperty("m_payment_id").GetString()!;
+        var replacementToken = Guid.NewGuid();
+        var cancellation = $"m_payment_id={replacementId}&pf_payment_id=cancel-fixture&payment_status=CANCELLED&merchant_id=10000000&token={replacementToken}";
+        Assert.Equal(200, await Notify(Sign(cancellation), IPAddress.Loopback, cancellation));
+        Assert.Equal(200, await Notify(Sign(cancellation), IPAddress.Loopback, cancellation));
+        var cancelled = await paymentDb.BillingCheckouts.AsNoTracking().SingleAsync(item => item.Id == Guid.Parse(replacementId));
+        Assert.True(cancelled.Cancelled);
+        Assert.NotNull(cancelled.ProtectedSubscriptionToken);
+        Assert.Null(cancelled.PaidThrough);
+
+        var delayedPayment = $"pf_payment_id=delayed-fixture&payment_status=COMPLETE&amount_gross=980.00&merchant_id=10000000&token={replacementToken}";
+        Assert.Equal(200, await Notify(Sign(delayedPayment), IPAddress.Loopback, delayedPayment));
+        Assert.Equal(200, await Notify(Sign(delayedPayment), IPAddress.Loopback, delayedPayment));
+        Assert.Equal(3, await paymentDb.BillingPayments.CountAsync());
+        cancelled = await paymentDb.BillingCheckouts.AsNoTracking().SingleAsync(item => item.Id == Guid.Parse(replacementId));
+        Assert.True(cancelled.Cancelled);
+        Assert.NotNull(cancelled.PaidThrough);
+
+        string Sign(string unsigned) =>
+            Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes($"{unsigned}&passphrase={Encode(passphrase)}")));
     }
 
     private sealed class IdentityStub : IGoogleIdTokenValidator

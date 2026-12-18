@@ -80,29 +80,61 @@ public sealed class PayfastRepository(CompanionDbContext db)
     public Task<BillingCheckout?> FindCheckoutAsync(bool sandbox, Guid? id, string? digest, CancellationToken ct)
     {
         var query = db.BillingCheckouts.AsNoTracking().Where(item => item.Sandbox == sandbox);
-        return id is { } checkoutId
-            ? query.SingleOrDefaultAsync(item => item.Id == checkoutId, ct)
-            : query.SingleOrDefaultAsync(item => item.SubscriptionDigest == digest, ct);
+        if (id is { } checkoutId)
+            return query.SingleOrDefaultAsync(item => item.Id == checkoutId, ct);
+        return digest is not null
+            ? query.SingleOrDefaultAsync(item => item.SubscriptionDigest == digest, ct)
+            : Task.FromResult<BillingCheckout?>(null);
     }
 
     public Task<bool> ApplyNotificationAsync(Guid checkoutId, int profileId, bool sandbox, string status,
-        string paymentId, string? digest, TimeProvider clock, CancellationToken ct)
+        string paymentId, string? digest, string? protectedToken, TimeProvider clock, CancellationToken ct)
         => db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
         {
             db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(attemptToken);
+            if (digest is not null)
+                await LockNotificationKeyAsync($"payfast-token:{sandbox}:{digest}", attemptToken);
+            if (status == "COMPLETE")
+                await LockNotificationKeyAsync($"payfast-payment:{sandbox}:{paymentId}", attemptToken);
             await LockProfile(db, profileId, attemptToken);
-            var checkout = await db.BillingCheckouts.SingleAsync(item => item.Id == checkoutId, attemptToken);
-            if (checkout.SubscriptionDigest is not null && checkout.SubscriptionDigest != digest) return false;
-            if (status == "CANCELLED") checkout.Cancelled = true;
-            else if (!await db.BillingPayments.AnyAsync(item => item.Sandbox == sandbox && item.ProviderPaymentId == paymentId, attemptToken))
+            var checkout = await db.BillingCheckouts.SingleOrDefaultAsync(item => item.Id == checkoutId &&
+                item.Sandbox == sandbox && item.ProfileId == profileId, attemptToken);
+            if (checkout is null || checkout.SubscriptionDigest is not null && checkout.SubscriptionDigest != digest)
+                return false;
+
+            if (digest is not null)
             {
-                var now = clock.GetUtcNow();
-                var starts = checkout.PaidThrough is { } paid && paid > now ? paid : now;
-                checkout.PaidThrough = starts.AddMonths(checkout.Plan == "monthly" ? 1 : 12);
+                if (await db.BillingCheckouts.AnyAsync(item => item.Id != checkoutId &&
+                    item.Sandbox == sandbox && item.SubscriptionDigest == digest, attemptToken))
+                    return false;
+
+                // Either signed ITN can arrive first. Bind its token before accepting token-only callbacks.
                 checkout.SubscriptionDigest = digest;
-                db.BillingPayments.Add(new BillingPayment { Sandbox = sandbox,
-                    ProviderPaymentId = paymentId, CheckoutId = checkout.Id, ConfirmedAt = now });
+                checkout.ProtectedSubscriptionToken ??= protectedToken;
+            }
+
+            if (status == "CANCELLED")
+            {
+                checkout.Cancelled = true;
+            }
+            else
+            {
+                if (status != "COMPLETE" || digest is null)
+                    return false;
+                var existingPayment = await db.BillingPayments.Where(item => item.Sandbox == sandbox && item.ProviderPaymentId == paymentId)
+                    .Select(item => (Guid?)item.CheckoutId).SingleOrDefaultAsync(attemptToken);
+                if (existingPayment is not null && existingPayment != checkoutId)
+                    return false;
+
+                if (existingPayment is null)
+                {
+                    var now = clock.GetUtcNow();
+                    var starts = checkout.PaidThrough is { } paid && paid > now ? paid : now;
+                    checkout.PaidThrough = starts.AddMonths(checkout.Plan == "monthly" ? 1 : 12);
+                    db.BillingPayments.Add(new BillingPayment { Sandbox = sandbox,
+                        ProviderPaymentId = paymentId, CheckoutId = checkout.Id, ConfirmedAt = now });
+                }
             }
             await db.SaveChangesAsync(attemptToken);
             await tx.CommitAsync(attemptToken);
@@ -111,6 +143,9 @@ public sealed class PayfastRepository(CompanionDbContext db)
 
     private static Task<int> LockProfile(CompanionDbContext db, int profileId, CancellationToken ct)
         => db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(617520332, {profileId})", ct);
+
+    private Task<int> LockNotificationKeyAsync(string key, CancellationToken ct)
+        => db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 830612121))", ct);
 }
 
 public sealed record BillingStatus(BillingStatusCheckout? Checkout, bool ReconciliationRequired);

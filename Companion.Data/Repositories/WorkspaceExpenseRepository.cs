@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Data.Repositories;
 
-public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
+public sealed class WorkspaceExpenseRepository(CompanionDbContext db, EntitlementRepository entitlements)
 {
     public Task<List<WorkspaceResponse>> ListWorkspacesAsync(Guid profile, CancellationToken ct)
         => Memberships(db, profile).OrderBy(member => member.Workspace.Name)
@@ -37,6 +37,18 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
         => Project(Records(db, profile).Where(expense => expense.PublicId == expenseId && expense.Status == "Recorded"), db)
             .SingleOrDefaultAsync(ct);
 
+    public async Task<List<ExpenseRecord>?> ExportExpensesAsync(Guid profile, Guid workspaceId,
+        DateOnly? from, DateOnly? through, bool? hasProof, CancellationToken ct)
+    {
+        if (!await Memberships(db, profile).AnyAsync(member => member.Workspace.PublicId == workspaceId, ct))
+            return null;
+        var records = Records(db, profile).Where(expense => expense.Workspace.PublicId == workspaceId && expense.Status == "Recorded");
+        if (from is { } first) records = records.Where(expense => expense.ExpenseDate >= first);
+        if (through is { } last) records = records.Where(expense => expense.ExpenseDate <= last);
+        var projected = Project(records.OrderByDescending(expense => expense.ExpenseDate).ThenByDescending(expense => expense.Id), db);
+        return await (hasProof is bool required ? projected.Where(expense => expense.HasProof == required) : projected).ToListAsync(ct);
+    }
+
     public Task<ManualExpenseResult> CreateManualAsync(Guid profile, Guid workspaceId, Guid requestId, ExpenseFields record, CancellationToken ct)
     {
         return db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
@@ -45,8 +57,13 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
             await using var tx = await db.Database.BeginTransactionAsync(attemptToken);
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({requestId.ToString()}, 0))", attemptToken);
-            var workspace = await Memberships(db, profile).Where(member => member.Workspace.PublicId == workspaceId)
-                .Select(member => (int?)member.WorkspaceId).SingleOrDefaultAsync(attemptToken);
+            var workspace = await db.WorkspaceMemberships.FromSqlInterpolated($"""
+                SELECT m.* FROM workspace_memberships m
+                JOIN profiles p ON p.id = m.profile_id
+                JOIN workspaces w ON w.id = m.workspace_id
+                WHERE p.public_id = {profile} AND w.public_id = {workspaceId}
+                FOR SHARE OF m
+                """).Select(member => (int?)member.WorkspaceId).SingleOrDefaultAsync(attemptToken);
             if (workspace is null) return new ManualExpenseResult(ManualExpenseOutcome.NotFound);
             var existing = await db.Expenses.SingleOrDefaultAsync(expense => expense.CaptureRequestId == requestId, attemptToken);
             if (existing is not null)
@@ -55,7 +72,10 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
                     ? new ManualExpenseResult(ManualExpenseOutcome.Existing, existing)
                     : new ManualExpenseResult(ManualExpenseOutcome.Conflict);
             }
-            var expense = new Expense { WorkspaceId = workspace.Value, CaptureRequestId = requestId };
+            if (await entitlements.ReserveExpenseSlotAsync(workspace.Value, attemptToken) is not { } now)
+                return new ManualExpenseResult(ManualExpenseOutcome.QuotaReached);
+
+            var expense = new Expense { WorkspaceId = workspace.Value, CaptureRequestId = requestId, CreatedAt = now };
             SaveFields(expense, record);
             db.Expenses.Add(expense);
             await db.SaveChangesAsync(attemptToken);
@@ -78,6 +98,7 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
                 FOR UPDATE OF e FOR SHARE OF m
                 """).SingleOrDefaultAsync(attemptToken);
             if (expense is null) return ExpenseReviewOutcome.NotFound;
+            if (!await entitlements.CanEditAsync(expense, attemptToken)) return ExpenseReviewOutcome.ReadOnly;
             if (expense.Status == "Recorded")
                 return MatchesFields(expense, request) ? ExpenseReviewOutcome.Saved :
                     ExpenseReviewOutcome.AlreadyRecorded;
@@ -137,8 +158,8 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db)
 public sealed record WorkspaceResponse(Guid Id, string Name, string? BusinessType, string? VatNumber);
 public sealed record ExpenseRecordPage(IEnumerable<ExpenseRecord> Items, Guid? NextBefore);
 public sealed record ManualExpenseResult(ManualExpenseOutcome Outcome, Expense? Expense = null);
-public enum ManualExpenseOutcome { Created, Existing, NotFound, Conflict }
-public enum ExpenseReviewOutcome { Saved, NotFound, AlreadyRecorded, Processing }
+public enum ManualExpenseOutcome { Created, Existing, NotFound, Conflict, QuotaReached }
+public enum ExpenseReviewOutcome { Saved, NotFound, AlreadyRecorded, Processing, ReadOnly }
 public sealed record ExpenseFields(DateOnly Date, string? SupplierName, string? SupplierVatNumber,
     string? InvoiceReference, string? DocumentType, long TotalAmountCents, long VatAmountCents, string? CategoryCode, string? Notes);
 public sealed record ExpenseRecord(Guid Id, DateOnly Date, string SupplierName, string? SupplierVatNumber,

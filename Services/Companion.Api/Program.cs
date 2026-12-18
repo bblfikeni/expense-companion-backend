@@ -10,6 +10,7 @@ using Companion.Api.Middleware;
 using Companion.Api.Options;
 using Companion.Api.Services;
 using Companion.Core.Contact;
+using Companion.Data;
 using Companion.Data.Extensions;
 using Companion.Data.Models;
 using Companion.Messaging;
@@ -46,6 +47,10 @@ try
     builder.Configuration.ValidateCompanionAllowedHosts();
     var payfast = builder.Configuration.GetSection(PayfastOptions.SectionName).Get<PayfastOptions>() ?? new PayfastOptions();
     payfast.Validate();
+    var entitlements = builder.Configuration.GetSection(EntitlementOptions.SectionName).Get<EntitlementOptions>() ?? new EntitlementOptions();
+    entitlements.Validate();
+    builder.Services.AddSingleton(entitlements);
+    builder.Services.AddSingleton(new BillingEnvironment(payfast.Sandbox));
     builder.Services.AddHttpClient(PayfastEndpoints.ConfirmationClient, client => client.Timeout = TimeSpan.FromSeconds(8))
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
         .AddStandardResilienceHandler(options =>
@@ -147,6 +152,7 @@ try
     app.UseRateLimiter();
     app.UseAuthentication();
     app.UseAuthorization();
+    app.UseMiddleware<EntitlementMiddleware>();
 
     // Report database outages through the registered PostgreSQL check.
     app.MapHealthChecks("/health");
@@ -157,6 +163,7 @@ try
     app.MapExpenseCaptureEndpoints();
     app.MapExpenseExtractionEndpoints();
     app.MapWorkspaceExpenseEndpoints();
+    app.MapExpenseExportEndpoints();
     app.MapImageEndpoints(images);
 
     app.MapGet("/api/profile",

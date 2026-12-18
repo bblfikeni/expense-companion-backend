@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Companion.Data.Repositories;
 
-public sealed class ExpenseCaptureRepository(CompanionDbContext db)
+public sealed class ExpenseCaptureRepository(CompanionDbContext db, EntitlementRepository entitlements)
 {
     public Task<CaptureInitialization> InitializeAsync(Guid profileId, Guid requestId, Guid? workspaceId, CancellationToken ct)
         => db.Database.CreateExecutionStrategy().ExecuteAsync(async attemptToken =>
@@ -39,9 +39,13 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db)
                     : new CaptureInitialization(CaptureInitializationOutcome.RequestUnavailable);
             }
 
+            if (await entitlements.ReserveExpenseSlotAsync(workspaceIds[0], attemptToken) is not { } now)
+                return new CaptureInitialization(CaptureInitializationOutcome.QuotaReached);
+
             var expense = new Expense
             {
                 WorkspaceId = workspaceIds[0],
+                CreatedAt = now,
                 Status = "None",
                 CaptureRequestId = requestId,
             };
@@ -69,6 +73,8 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db)
                 await transaction.RollbackAsync(attemptToken);
                 return CaptureSubmissionOutcome.NotFound;
             }
+            if (!await entitlements.CanEditAsync(expense, attemptToken))
+                return CaptureSubmissionOutcome.ReadOnly;
             if (expense.Status == "Processing")
             {
                 await transaction.CommitAsync(attemptToken);
@@ -100,5 +106,5 @@ public sealed class ExpenseCaptureRepository(CompanionDbContext db)
 }
 
 public sealed record CaptureInitialization(CaptureInitializationOutcome Outcome, Expense? Expense = null);
-public enum CaptureInitializationOutcome { Created, Existing, WorkspaceUnavailable, RequestUnavailable }
-public enum CaptureSubmissionOutcome { Queued, AlreadySubmitted, AlreadyRecorded, NotFound, Empty, InvalidStatus }
+public enum CaptureInitializationOutcome { Created, Existing, WorkspaceUnavailable, RequestUnavailable, QuotaReached }
+public enum CaptureSubmissionOutcome { Queued, AlreadySubmitted, AlreadyRecorded, NotFound, Empty, InvalidStatus, ReadOnly }

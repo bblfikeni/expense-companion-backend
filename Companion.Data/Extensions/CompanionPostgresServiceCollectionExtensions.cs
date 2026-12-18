@@ -4,6 +4,7 @@ using Companion.Core.Interfaces;
 using Companion.Data.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -53,6 +54,9 @@ public static class CompanionPostgresServiceCollectionExtensions
 
         services.AddSingleton(postgresOptions);
         services.AddSingleton<PostgresResilience>();
+        services.TryAddSingleton<EntitlementOptions>();
+        services.TryAddSingleton(new BillingEnvironment(Sandbox: true));
+        services.TryAddSingleton(TimeProvider.System);
 
         // One options action shared by both registrations, so the scoped context
         // and the factory can never describe different databases or models.
@@ -73,6 +77,7 @@ public static class CompanionPostgresServiceCollectionExtensions
         services.AddScoped<ExpenseExtractionReadRepository>();
         services.AddScoped<WorkspaceExpenseRepository>();
         services.AddScoped<PayfastRepository>();
+        services.AddScoped<EntitlementRepository>();
 
         // Connectivity only. It answers "can we reach Postgres", not "is the schema
         // current" — migration gating is a separate, later concern.

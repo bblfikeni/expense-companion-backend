@@ -245,6 +245,7 @@ public class CompanionDbContext
             entity.Property(e => e.PublicId).HasDefaultValueSql("gen_random_uuid()");
             entity.Property(e => e.Name).HasMaxLength(255);
             entity.HasIndex(e => e.PublicId).IsUnique();
+            entity.HasOne(e => e.BillingProfile).WithMany().HasForeignKey(e => e.BillingProfileId).OnDelete(DeleteBehavior.SetNull);
         });
         builder.Entity<WorkspaceMembership>(entity =>
         {
@@ -261,6 +262,8 @@ public class CompanionDbContext
             entity.Property(e => e.CaptureRequestId).HasColumnName("capture_request_id");
             entity.HasIndex(e => e.PublicId).IsUnique();
             entity.HasIndex(e => e.CaptureRequestId).IsUnique();
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.HasIndex(e => new { e.WorkspaceId, e.CreatedAt, e.Id });
             entity.HasOne(e => e.Workspace).WithMany().HasForeignKey(e => e.WorkspaceId).OnDelete(DeleteBehavior.Cascade);
         });
         builder.Entity<ExpenseImage>(entity =>
@@ -296,6 +299,7 @@ public class CompanionDbContext
         {
             entity.ToTable("billing_checkouts");
             entity.HasIndex(checkout => new { checkout.ProfileId, checkout.Sandbox });
+            entity.HasIndex(checkout => new { checkout.Sandbox, checkout.SubscriptionDigest }).IsUnique();
             entity.HasOne(checkout => checkout.Profile).WithMany().HasForeignKey(checkout => checkout.ProfileId);
         });
         builder.Entity<BillingPayment>(entity =>

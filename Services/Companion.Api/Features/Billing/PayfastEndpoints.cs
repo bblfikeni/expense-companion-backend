@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using Companion.Data;
 using Companion.Data.Repositories;
 using Microsoft.AspNetCore.Http.Features;
 using Polly;
@@ -15,7 +16,8 @@ internal static class PayfastEndpoints
     public static void MapPayfastEndpoints(this WebApplication app, PayfastOptions options)
     {
         var group = app.MapGroup("/api/billing");
-        group.MapGet("", async (ClaimsPrincipal user, PayfastRepository repository, TimeProvider clock, CancellationToken ct) =>
+        group.MapGet("", async (ClaimsPrincipal user, PayfastRepository repository, EntitlementOptions entitlements,
+            TimeProvider clock, CancellationToken ct) =>
         {
             var profileId = ProfileId(user);
             var now = clock.GetUtcNow();
@@ -24,6 +26,8 @@ internal static class PayfastEndpoints
             {
                 checkout.Id, checkout.Plan, checkout.PaidThrough, checkout.Cancelled, checkout.AmountCents,
                 expired = checkout.PaidThrough is null && checkout.CreatedAt.AddMinutes(options.CheckoutTtlMinutes) <= now,
+                state = EntitlementRepository.State(checkout.PaidThrough, checkout.Cancelled, now, entitlements.DunningDays).ToString(),
+                dunningUntil = checkout.Cancelled ? null : checkout.PaidThrough?.AddDays(entitlements.DunningDays),
             };
             return Results.Ok(new { options.Enabled, options.Sandbox, options.MonthlyAmountCents, options.AnnualAmountCents, status, reconciliationRequired });
         }).RequireAuthorization();
@@ -97,12 +101,21 @@ internal static class PayfastEndpoints
         {
             if (!options.Enabled) return Results.NotFound();
             if (!options.IsNotificationSource(context.Connection.RemoteIpAddress)) return Results.StatusCode(403);
+            if (context.Request.ContentLength > 16_384) return Results.StatusCode(413);
             if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
                 size.MaxRequestBodySize = 16_384;
             if (!string.Equals(context.Request.GetTypedHeaders().ContentType?.MediaType.Value,
                 "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest();
 
-            var form = await context.Request.ReadFormAsync(ct);
+            IFormCollection form;
+            try
+            {
+                form = await context.Request.ReadFormAsync(ct);
+            }
+            catch (InvalidDataException)
+            {
+                return Results.BadRequest();
+            }
             if (form.Any(pair => pair.Value.Count != 1) || !form.TryGetValue("signature", out var signature))
                 return Results.BadRequest();
             var canonical = EncodeFields(form.Where(pair => pair.Key != "signature")
@@ -115,8 +128,11 @@ internal static class PayfastEndpoints
             var status = form["payment_status"].ToString();
             if (status is not ("COMPLETE" or "CANCELLED")) return Results.Ok();
             var paymentId = form["pf_payment_id"].ToString();
-            var digest = Guid.TryParse(form["token"].ToString(), out var subscription)
+            var token = form["token"].ToString();
+            var digest = Guid.TryParse(token, out var subscription) && subscription != Guid.Empty
                 ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(subscription.ToString("N")))) : null;
+            if (token.Length != 0 && digest is null)
+                return Results.BadRequest();
             if (status == "COMPLETE" && (paymentId.Length is < 1 or > 64 || digest is null))
                 return Results.BadRequest();
             var merchantId = form["m_payment_id"].ToString();
@@ -126,7 +142,7 @@ internal static class PayfastEndpoints
             var original = await repository.FindCheckoutAsync(options.Sandbox, checkoutId, digest, ct);
             if (original is null || (status == "COMPLETE" &&
                 (!decimal.TryParse(form["amount_gross"].ToString(), NumberStyles.AllowDecimalPoint,
-                    CultureInfo.InvariantCulture, out var gross) || gross * 100m != original.AmountCents)))
+                    CultureInfo.InvariantCulture, out var gross) || gross != original.AmountCents / 100m)))
                 return Results.BadRequest();
 
             using var client = clients.CreateClient(ConfirmationClient);
@@ -150,7 +166,11 @@ internal static class PayfastEndpoints
                 return Results.Problem(statusCode: 502, title: "Could not confirm the payment with Payfast.");
             }
 
-            var handled = await repository.ApplyNotificationAsync(original.Id, original.ProfileId, options.Sandbox, status, paymentId, digest, clock, ct);
+            var protectedToken = digest is not null
+                ? PayfastTokenProtection.Protect(subscription, original.Id, options.TokenEncryptionKey)
+                : null;
+            var handled = await repository.ApplyNotificationAsync(original.Id, original.ProfileId, options.Sandbox,
+                status, paymentId, digest, protectedToken, clock, ct);
             return handled ? Results.Ok() : Results.BadRequest();
         });
     }

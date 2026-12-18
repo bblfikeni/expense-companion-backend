@@ -11,6 +11,7 @@ public sealed class BillingCheckout
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? PaidThrough { get; set; }
     public string? SubscriptionDigest { get; set; }
+    public string? ProtectedSubscriptionToken { get; set; }
     public bool Cancelled { get; set; }
     public DateTimeOffset? ReconciledAt { get; set; }
     public Guid? ReconciledBy { get; set; }
