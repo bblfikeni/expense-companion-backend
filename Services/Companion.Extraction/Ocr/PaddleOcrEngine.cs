@@ -65,7 +65,9 @@ public sealed class PaddleOcrEngine(HttpClient client, PaddleShadowOptions optio
             var page = await response.Content.ReadFromJsonAsync<PaddlePage>(cancellationToken: timeout.Token);
             if (page is null || page.Width <= 0 || page.Height <= 0 || page.Lines is not { } lines)
                 throw new InvalidDataException("PaddleOCR returned invalid page dimensions.");
-            return new PaddleMeasurement(Normalize(page, lines), page.CpuMilliseconds, page.WallMilliseconds, page.PeakRssKiB);
+            var version = response.Headers.TryGetValues("X-Companion-Ocr-Version", out var versions)
+                ? versions.FirstOrDefault() : null;
+            return new PaddleMeasurement(Normalize(page, lines), page.CpuMilliseconds, page.WallMilliseconds, page.PeakRssKiB, version);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
         {
@@ -146,4 +148,5 @@ public sealed class PaddleOcrEngine(HttpClient client, PaddleShadowOptions optio
     }
 }
 
-internal sealed record PaddleMeasurement(OcrResult Result, double CpuMilliseconds, double WallMilliseconds, long PeakRssKiB);
+internal sealed record PaddleMeasurement(OcrResult Result, double CpuMilliseconds, double WallMilliseconds, long PeakRssKiB,
+    string? Version);

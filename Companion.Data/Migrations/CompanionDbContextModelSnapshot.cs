@@ -22,6 +22,196 @@ namespace Companion.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkEngineResult", b =>
+                {
+                    b.Property<Guid>("ImageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("image_id");
+
+                    b.Property<string>("Engine")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("engine");
+
+                    b.Property<string>("Boxes")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("boxes");
+
+                    b.Property<double?>("CpuMs")
+                        .HasColumnType("double precision")
+                        .HasColumnName("cpu_ms");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("error");
+
+                    b.Property<string>("Fields")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("fields");
+
+                    b.Property<double>("LatencyMs")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latency_ms");
+
+                    b.Property<long?>("PeakRssKiB")
+                        .HasColumnType("bigint")
+                        .HasColumnName("peak_rss_ki_b");
+
+                    b.Property<string>("RawText")
+                        .HasColumnType("text")
+                        .HasColumnName("raw_text");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Version")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("version");
+
+                    b.HasKey("ImageId", "Engine")
+                        .HasName("pk_benchmark_engine_results");
+
+                    b.ToTable("benchmark_engine_results", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_benchmark_engine_results_engine", "engine IN ('Tesseract', 'PaddleOCR-PP-OCRv5')");
+                        });
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkGroundTruth", b =>
+                {
+                    b.Property<Guid>("ImageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("image_id");
+
+                    b.Property<string>("Fields")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("fields");
+
+                    b.Property<DateTimeOffset>("LabelledAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("labelled_at");
+
+                    b.Property<string>("Labeller")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("labeller");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("notes");
+
+                    b.HasKey("ImageId")
+                        .HasName("pk_ground_truth");
+
+                    b.ToTable("ground_truth", (string)null);
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkImage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("AddedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("added_at");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("category");
+
+                    b.Property<bool>("IsBenchmark")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_benchmark");
+
+                    b.Property<byte[]>("Jpeg")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("jpeg");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("language");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("source");
+
+                    b.HasKey("Id")
+                        .HasName("pk_benchmark_images");
+
+                    b.HasIndex("Sha256")
+                        .IsUnique()
+                        .HasDatabaseName("ix_benchmark_images_sha256");
+
+                    b.HasIndex("IsBenchmark", "Name", "Id")
+                        .HasDatabaseName("ix_benchmark_images_is_benchmark_name_id");
+
+                    b.ToTable("benchmark_images", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_benchmark_images_source", "source = 'synthetic'");
+                        });
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkVerdict", b =>
+                {
+                    b.Property<Guid>("ImageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("image_id");
+
+                    b.Property<string>("Choice")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("choice");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasColumnName("notes");
+
+                    b.Property<DateTimeOffset>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<Guid>("Reviewer")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reviewer");
+
+                    b.HasKey("ImageId")
+                        .HasName("pk_benchmark_verdicts");
+
+                    b.ToTable("benchmark_verdicts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_benchmark_verdicts_choice", "choice IN ('Tesseract', 'PaddleOCR-PP-OCRv5', 'tie', 'neither')");
+                        });
+                });
+
             modelBuilder.Entity("Companion.Data.Models.BillingCheckout", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1107,6 +1297,36 @@ namespace Companion.Data.Migrations
                     b.ToTable("profile_tokens", (string)null);
                 });
 
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkEngineResult", b =>
+                {
+                    b.HasOne("Companion.Data.Models.BenchmarkImage", null)
+                        .WithMany("Results")
+                        .HasForeignKey("ImageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_benchmark_engine_results_benchmark_images_image_id");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkGroundTruth", b =>
+                {
+                    b.HasOne("Companion.Data.Models.BenchmarkImage", null)
+                        .WithOne("GroundTruth")
+                        .HasForeignKey("Companion.Data.Models.BenchmarkGroundTruth", "ImageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_ground_truth_benchmark_images_image_id");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkVerdict", b =>
+                {
+                    b.HasOne("Companion.Data.Models.BenchmarkImage", null)
+                        .WithOne("Verdict")
+                        .HasForeignKey("Companion.Data.Models.BenchmarkVerdict", "ImageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_benchmark_verdicts_benchmark_images_image_id");
+                });
+
             modelBuilder.Entity("Companion.Data.Models.BillingCheckout", b =>
                 {
                     b.HasOne("Companion.Data.Models.Profile", "Profile")
@@ -1309,6 +1529,15 @@ namespace Companion.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_profile_tokens_profiles_user_id");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.BenchmarkImage", b =>
+                {
+                    b.Navigation("GroundTruth");
+
+                    b.Navigation("Results");
+
+                    b.Navigation("Verdict");
                 });
 
             modelBuilder.Entity("Companion.Data.Models.ExpenseImage", b =>

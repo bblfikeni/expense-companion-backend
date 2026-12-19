@@ -1,4 +1,5 @@
 import io
+from importlib.metadata import version
 import json
 import resource
 import signal
@@ -19,6 +20,7 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_PIXELS = 24_000_000
 PROTOCOL_HEADER = "X-Companion-Ocr-Protocol"
 PROTOCOL_VERSION = "ppocr-v5-latin-mobile-v1"
+ENGINE_VERSION = f"PaddleOCR {version('paddleocr')} / PaddlePaddle {version('paddlepaddle')} / PaddleX {version('paddlex')} / PP-OCRv5 Latin mobile"
 REQUEST_WATCHDOG_SECONDS = 90
 
 
@@ -89,6 +91,7 @@ def serve():
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header(PROTOCOL_HEADER, PROTOCOL_VERSION)
+            self.send_header("X-Companion-Ocr-Version", ENGINE_VERSION)
             self.end_headers()
             self.wfile.write(payload)
 

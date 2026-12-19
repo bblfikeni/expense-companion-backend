@@ -114,7 +114,18 @@ public sealed class CompanionPersistenceTests : IAsyncLifetime
         var names = new List<string>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) names.Add(reader.GetString(0));
-        Assert.Equal(new[] { "ck_expense_image_blobs_size", "ck_expense_images_dimensions", "ck_expense_images_label", "ck_expense_images_page_no", "ck_expense_images_sha256", "ck_expense_images_size" }, names);
+        Assert.Equal(new[]
+        {
+            "ck_benchmark_engine_results_engine",
+            "ck_benchmark_images_source",
+            "ck_benchmark_verdicts_choice",
+            "ck_expense_image_blobs_size",
+            "ck_expense_images_dimensions",
+            "ck_expense_images_label",
+            "ck_expense_images_page_no",
+            "ck_expense_images_sha256",
+            "ck_expense_images_size",
+        }, names);
     }
 
     [Fact]

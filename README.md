@@ -436,6 +436,8 @@ their regular virtual host, and configure a verified sender and API key.
 - [PaddleOCR shadow mode and benchmark](docs/ocr-shadow-benchmark.md) covers the
   optional self-hosted PP-OCRv5 service, the labelled receipt harness and its
   measurements. Tesseract remains the expense review engine.
+- The [admin OCR comparison](docs/ocr-admin-benchmark.md) covers the storage
+  audit, the synthetic fixture commands and the platform administrator workflow.
 
 - Receipt image metadata and bytes live in separate PostgreSQL tables behind
   `IImageStore`. Uploads are capped at 5 MiB per image. The API expires

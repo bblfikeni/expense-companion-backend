@@ -78,6 +78,7 @@ public static class CompanionPostgresServiceCollectionExtensions
         services.AddScoped<WorkspaceExpenseRepository>();
         services.AddScoped<PayfastRepository>();
         services.AddScoped<EntitlementRepository>();
+        services.AddScoped<OcrBenchmarkRepository>();
 
         // Connectivity only. It answers "can we reach Postgres", not "is the schema
         // current" — migration gating is a separate, later concern.

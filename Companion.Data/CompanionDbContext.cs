@@ -29,6 +29,7 @@ public class CompanionDbContext
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        OcrBenchmarkModel.Configure(builder);
 
         // snake_case is applied at the options level via
         // DbContextOptionsBuilderExtensions.UseCompanionDatabase.

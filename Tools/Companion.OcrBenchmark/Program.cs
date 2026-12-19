@@ -8,9 +8,14 @@ using Companion.Extraction;
 using Companion.Extraction.Configuration;
 using Companion.Extraction.Ocr;
 
+if (args is ["import-synthetic"])
+    return await DatabaseBenchmark.ImportAsync();
+if (args is ["rerun", var origin])
+    return await DatabaseBenchmark.RunAsync(origin, RunTesseractAsync);
+
 if (args is not [var labelsPath, var paddleOrigin, var outcomePath])
 {
-    Console.Error.WriteLine("Usage: Companion.OcrBenchmark <labels.json> <PaddleOCR origin> <report.json>");
+    Console.Error.WriteLine("Usage: Companion.OcrBenchmark import-synthetic | rerun <PaddleOCR origin> | <labels.json> <PaddleOCR origin> <report.json>");
     return 2;
 }
 

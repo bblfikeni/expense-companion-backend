@@ -48,3 +48,12 @@ SELECT count(*) AS images,
          + pg_total_relation_size('public.expense_image_blobs') AS stored_relation_bytes
 FROM public.expense_images;
 ```
+
+## Admin OCR comparison
+
+| Capability | Free option and package licence evidence | Observed gap |
+| --- | --- | --- |
+| Comparison UI and CSV | Reuses React 19.2.5, TanStack React Query 5.100.1 and Radix Tabs 1.1.13. Their installed `LICENSE` files carry MIT terms and require retention of the copyright and permission notices. CSV is written with framework APIs and adds no library. | The comparison is desktop-first. Receipt geometry is available as an overlay and field differences have explicit text labels. CSV contains field values and scores but does not carry images, raw OCR text or geometry. |
+| Synthetic corpus | The runner uses Ubuntu's `python3-pil`. Its installed `/usr/share/doc/python3-pil/copyright` permits use, modification and distribution without a fee, with attribution and notice conditions. The existing generator creates fictional JPEGs. | Quality on real receipts, forms spanning multiple pages, and camera artefacts outside the generator remains unverified. |
+| PaddleOCR diagnostics | The self-hosted `paddleocr 3.3.2`, `paddlepaddle 3.2.2` and `paddlex 3.3.13` installed wheel licence files contain Apache-2.0. Keep the applicable licence and attribution notices when redistributing. | Paddle word boxes are estimates derived from line detections. CPU and memory readings come from different process lifecycles for the two engines. Pinned runtime package licences were checked in the built image. |
+| Browser verification | The installed `@playwright/test 1.65.1` package contains Apache-2.0 in its `LICENSE` file. Chromium runs locally. | The Playwright browser flow uses a controlled API fixture. PostgreSQL and API authorization are covered separately by the .NET integration suite. |

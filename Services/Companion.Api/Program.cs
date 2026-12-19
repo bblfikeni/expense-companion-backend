@@ -6,6 +6,7 @@ using Companion.Api.Features.Billing;
 using Companion.Api.Features.Contact;
 using Companion.Api.Features.Expenses;
 using Companion.Api.Features.Images;
+using Companion.Api.Features.OcrBenchmark;
 using Companion.Api.Middleware;
 using Companion.Api.Options;
 using Companion.Api.Services;
@@ -113,6 +114,8 @@ try
     {
         options.AddPolicy("images:read", policy => policy.RequireClaim(Role.PermissionClaimType, "images:read", Role.PlatformPermission));
         options.AddPolicy("images:write", policy => policy.RequireClaim(Role.PermissionClaimType, "images:write", Role.PlatformPermission));
+        options.AddPolicy(OcrBenchmarkEndpoints.Policy, policy => policy.RequireRole(Role.PlatformAdmin)
+            .RequireClaim(Role.PermissionClaimType, Role.PlatformPermission));
     });
     builder.Services.AddAuthRateLimiting();
     builder.Services.AddRateLimiter(options => options.AddPolicy<string, ContactRateLimitPolicy>(ContactEndpoints.RateLimitPolicy));
@@ -167,6 +170,7 @@ try
     app.MapWorkspaceExpenseEndpoints();
     app.MapExpenseExportEndpoints();
     app.MapImageEndpoints(images);
+    app.MapOcrBenchmarkEndpoints();
 
     app.MapGet("/api/profile",
         async (Guid profilePublicId, ClaimsPrincipal user, IAuthenticationService auth, CancellationToken ct) =>
