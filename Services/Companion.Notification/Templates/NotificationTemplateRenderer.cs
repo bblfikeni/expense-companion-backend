@@ -35,25 +35,6 @@ public sealed class NotificationTemplateRenderer
             request.OtpCode,
             request.ExpiresAtUtc);
 
-    // Render overloads for helper models (already-decrypted OTP)
-    public RenderedNotification Render(EmailVerificationRequestedForRendering request)
-        => Render(
-            request.Email,
-            "Verify your email address",
-            "EmailVerificationRequested.html",
-            "EmailVerificationRequested.txt",
-            request.OtpCode,
-            request.ExpiresAtUtc);
-
-    public RenderedNotification Render(PasswordResetRequestedForRendering request)
-        => Render(
-            request.Email,
-            "Reset your password",
-            "PasswordResetRequested.html",
-            "PasswordResetRequested.txt",
-            request.OtpCode,
-            request.ExpiresAtUtc);
-
     public RenderedNotification RenderContact(string recipient, Guid eventId, ContactMessage contact)
     {
         var html = $"""
