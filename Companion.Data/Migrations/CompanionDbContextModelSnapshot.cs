@@ -33,6 +33,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("engine");
 
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("attempt_id");
+
                     b.Property<string>("Boxes")
                         .HasColumnType("jsonb")
                         .HasColumnName("boxes");
@@ -195,6 +199,10 @@ namespace Companion.Data.Migrations
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("notes");
 
+                    b.Property<Guid?>("PrimaryAttemptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("primary_attempt_id");
+
                     b.Property<DateTimeOffset>("ReviewedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("reviewed_at");
@@ -202,6 +210,10 @@ namespace Companion.Data.Migrations
                     b.Property<Guid>("Reviewer")
                         .HasColumnType("uuid")
                         .HasColumnName("reviewer");
+
+                    b.Property<Guid?>("ShadowAttemptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("shadow_attempt_id");
 
                     b.HasKey("ImageId")
                         .HasName("pk_benchmark_verdicts");

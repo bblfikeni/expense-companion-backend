@@ -49,18 +49,24 @@ public static class OcrBenchmarkEndpoints
     private static async Task<IResult> SaveVerdictAsync(Guid id, VerdictInput input, ClaimsPrincipal user,
         OcrBenchmarkRepository repository, TimeProvider clock, CancellationToken ct)
     {
-        if (!IsVerdict(input.Choice) || input.Notes?.Length > 2000)
-            return Results.BadRequest(new { message = "Choose a valid verdict and keep notes under 2000 characters." });
+        if (!IsVerdict(input.Choice) || input.Notes?.Length > 2000 ||
+            input.PrimaryAttemptId == Guid.Empty || input.ShadowAttemptId == Guid.Empty)
+            return Results.BadRequest(new { message = "Choose a valid verdict for both OCR attempts and keep notes under 2000 characters." });
         var actor = Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        return await repository.SaveVerdictAsync(id, input.Choice!, input.Notes?.Trim(), actor, clock.GetUtcNow(), ct)
-            ? Results.NoContent() : Results.NotFound();
+        return (await repository.SaveVerdictAsync(id, input.Choice!, input.Notes?.Trim(), actor,
+            input.PrimaryAttemptId, input.ShadowAttemptId, clock.GetUtcNow(), ct)) switch
+        {
+            BenchmarkVerdictSave.Saved => Results.NoContent(),
+            BenchmarkVerdictSave.AttemptsChanged => Results.Conflict(new { message = "OCR attempts changed. Reload the receipt before saving your verdict." }),
+            _ => Results.NotFound(),
+        };
     }
 
     private static bool IsVerdict(string? input) =>
         input is ExpenseExtraction.PrimaryEngine or ExpenseExtraction.ShadowEngine or "tie" or "neither";
 
     public sealed record LabelInput(BenchmarkFields? Fields, string? Notes);
-    public sealed record VerdictInput(string? Choice, string? Notes);
+    public sealed record VerdictInput(string? Choice, string? Notes, Guid PrimaryAttemptId, Guid ShadowAttemptId);
     public sealed record Query([FromQuery] string? Category, [FromQuery] string? Language, [FromQuery] bool? Labelled,
         [FromQuery] string? Verdict, [FromQuery] int? Page, [FromQuery] int? PageSize)
     {

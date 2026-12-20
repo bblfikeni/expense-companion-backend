@@ -32,12 +32,15 @@ public sealed class BenchmarkVerdict
     public Guid Reviewer { get; set; }
     public DateTimeOffset ReviewedAt { get; set; }
     public string? Notes { get; set; }
+    public Guid? PrimaryAttemptId { get; set; }
+    public Guid? ShadowAttemptId { get; set; }
 }
 
 public sealed class BenchmarkEngineResult
 {
     public Guid ImageId { get; set; }
     public string Engine { get; set; } = null!;
+    public Guid AttemptId { get; set; } = Guid.NewGuid();
     public string? Version { get; set; }
     public string? Fields { get; set; }
     public string? RawText { get; set; }

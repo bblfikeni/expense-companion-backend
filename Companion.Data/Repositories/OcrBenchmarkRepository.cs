@@ -10,31 +10,40 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private IQueryable<BenchmarkImage> Flagged => db.Set<BenchmarkImage>().AsNoTracking()
         .Where(image => image.IsBenchmark && image.Source == "synthetic");
+    private IQueryable<ReviewRow> ReviewRows => Flagged.Select(image => new ReviewRow
+    {
+        Image = image,
+        Current = image.Verdict != null &&
+            image.Results.Any(run => run.Engine == ExpenseExtraction.PrimaryEngine && run.AttemptId == image.Verdict.PrimaryAttemptId) &&
+            image.Results.Any(run => run.Engine == ExpenseExtraction.ShadowEngine && run.AttemptId == image.Verdict.ShadowAttemptId),
+    });
 
     public async Task<BenchmarkPage> ListAsync(BenchmarkFilter filter, int page, int pageSize, CancellationToken ct)
     {
         var query = Filter(filter);
         var total = await query.CountAsync(ct);
-        var rows = await query.OrderBy(image => image.Name).ThenBy(image => image.Id)
+        var rows = await query.OrderBy(row => row.Image.Name).ThenBy(row => row.Image.Id)
             .Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(image => new BenchmarkListItem(image.Id, image.Name, image.Category, image.Language,
-                image.GroundTruth != null, image.Verdict == null ? null : image.Verdict.Choice,
-                image.Results.Select(result => new BenchmarkRunStatus(result.Engine, result.Error)).ToArray()))
+            .Select(row => new BenchmarkListItem(row.Image.Id, row.Image.Name, row.Image.Category, row.Image.Language,
+                row.Image.GroundTruth != null, row.Image.Verdict == null || !row.Current ? null : row.Image.Verdict.Choice,
+                row.Image.Results.Select(result => new BenchmarkRunStatus(result.Engine, result.Error)).ToArray(),
+                row.Image.Verdict != null && !row.Current))
             .ToListAsync(ct);
         return new BenchmarkPage(rows, total, page, pageSize);
     }
 
     public async Task<BenchmarkDetail?> DetailAsync(Guid id, CancellationToken ct)
     {
-        var row = await Flagged.Where(image => image.Id == id)
-            .Select(image => new { image.Id, image.Name, image.Category, image.Language, image.Sha256,
-                image.GroundTruth, image.Verdict, image.Results }).SingleOrDefaultAsync(ct);
+        var row = await ReviewRows.Where(row => row.Image.Id == id)
+            .Select(row => new { row.Image.Id, row.Image.Name, row.Image.Category, row.Image.Language, row.Image.Sha256,
+                row.Image.GroundTruth, row.Image.Verdict, row.Image.Results, row.Current }).SingleOrDefaultAsync(ct);
         if (row is null)
             return null;
         var truth = row.GroundTruth;
         return new BenchmarkDetail(row.Id, row.Name, row.Category, row.Language, row.Sha256,
             truth is null ? null : new BenchmarkLabel(ReadFields(truth.Fields)!, truth.Labeller, truth.LabelledAt, truth.Notes),
-            row.Verdict, row.Results.Select(result => ToRun(result, ReadFields(truth?.Fields))).ToArray());
+            row.Verdict is { } verdict ? new BenchmarkReview(verdict.Choice, verdict.Reviewer, verdict.ReviewedAt, verdict.Notes, !row.Current) : null,
+            row.Results.Select(result => ToRun(result, ReadFields(truth?.Fields))).ToArray());
     }
 
     public Task<byte[]?> ImageAsync(Guid id, CancellationToken ct) =>
@@ -74,24 +83,37 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
             """, ct) > 0;
     }
 
-    public async Task<bool> SaveVerdictAsync(Guid id, string choice, string? notes, Guid user,
-        DateTimeOffset now, CancellationToken ct) =>
-        await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO benchmark_verdicts (image_id, choice, reviewer, reviewed_at, notes)
-            SELECT id, {choice}, {user}, {now}, {notes}
-            FROM benchmark_images WHERE id = {id} AND is_benchmark AND source = 'synthetic'
+    public async Task<BenchmarkVerdictSave> SaveVerdictAsync(Guid id, string choice, string? notes, Guid user,
+        Guid primaryAttemptId, Guid shadowAttemptId, DateTimeOffset now, CancellationToken ct)
+    {
+        var written = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO benchmark_verdicts
+                (image_id, choice, reviewer, reviewed_at, notes, primary_attempt_id, shadow_attempt_id)
+            SELECT image.id, {choice}, {user}, {now}, {notes}, primary_run.attempt_id, shadow_run.attempt_id
+            FROM benchmark_images image
+            JOIN benchmark_engine_results primary_run ON primary_run.image_id = image.id
+                AND primary_run.engine = {ExpenseExtraction.PrimaryEngine} AND primary_run.attempt_id = {primaryAttemptId}
+            JOIN benchmark_engine_results shadow_run ON shadow_run.image_id = image.id
+                AND shadow_run.engine = {ExpenseExtraction.ShadowEngine} AND shadow_run.attempt_id = {shadowAttemptId}
+            WHERE image.id = {id} AND image.is_benchmark AND image.source = 'synthetic'
+            FOR SHARE OF primary_run, shadow_run
             ON CONFLICT (image_id) DO UPDATE SET choice = EXCLUDED.choice, reviewer = EXCLUDED.reviewer,
-                reviewed_at = EXCLUDED.reviewed_at, notes = EXCLUDED.notes
-            """, ct) > 0;
+                reviewed_at = EXCLUDED.reviewed_at, notes = EXCLUDED.notes,
+                primary_attempt_id = EXCLUDED.primary_attempt_id, shadow_attempt_id = EXCLUDED.shadow_attempt_id
+            """, ct);
+        if (written > 0) return BenchmarkVerdictSave.Saved;
+        return await Flagged.AnyAsync(image => image.Id == id, ct)
+            ? BenchmarkVerdictSave.AttemptsChanged : BenchmarkVerdictSave.NotFound;
+    }
 
     public Task SaveRunAsync(BenchmarkEngineResult run, CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO benchmark_engine_results
-                (image_id, engine, version, fields, raw_text, boxes, error, latency_ms, cpu_ms, peak_rss_ki_b, started_at)
-            SELECT id, {run.Engine}, {run.Version}, CAST({run.Fields} AS jsonb), {run.RawText},
+                (image_id, engine, attempt_id, version, fields, raw_text, boxes, error, latency_ms, cpu_ms, peak_rss_ki_b, started_at)
+            SELECT id, {run.Engine}, {run.AttemptId}, {run.Version}, CAST({run.Fields} AS jsonb), {run.RawText},
                 CAST({run.Boxes} AS jsonb), {run.Error}, {run.LatencyMs}, {run.CpuMs}, {run.PeakRssKiB}, {run.StartedAt}
             FROM benchmark_images WHERE id = {run.ImageId} AND is_benchmark AND source = 'synthetic'
-            ON CONFLICT (image_id, engine) DO UPDATE SET version = EXCLUDED.version, fields = EXCLUDED.fields,
+            ON CONFLICT (image_id, engine) DO UPDATE SET attempt_id = EXCLUDED.attempt_id, version = EXCLUDED.version, fields = EXCLUDED.fields,
                 raw_text = EXCLUDED.raw_text, boxes = EXCLUDED.boxes, error = EXCLUDED.error,
                 latency_ms = EXCLUDED.latency_ms, cpu_ms = EXCLUDED.cpu_ms, peak_rss_ki_b = EXCLUDED.peak_rss_ki_b,
                 started_at = EXCLUDED.started_at
@@ -124,7 +146,7 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
     public async Task<string> ExportAsync(BenchmarkFilter filter, CancellationToken ct)
     {
         var rows = await ScoreRowsAsync(filter, ct);
-        var csv = new StringBuilder("image_id,name,category,language,engine,version,error,latency_ms,cpu_ms,peak_rss_kib,vendor,date,total_cents,vat_cents,vat_number,truth_vendor,truth_date,truth_total_cents,truth_vat_cents,truth_vat_number,vendor_match,date_match,total_match,vat_match,vat_number_match,verdict\r\n");
+        var csv = new StringBuilder("image_id,name,category,language,engine,version,error,latency_ms,cpu_ms,peak_rss_kib,vendor,date,total_cents,vat_cents,vat_number,truth_vendor,truth_date,truth_total_cents,truth_vat_cents,truth_vat_number,vendor_match,date_match,total_match,vat_match,vat_number_match,verdict,verdict_status,memory_scope\r\n");
         foreach (var row in rows)
         {
             foreach (var engine in new[] { ExpenseExtraction.PrimaryEngine, ExpenseExtraction.ShadowEngine })
@@ -137,7 +159,8 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
                     run?.Error, run?.LatencyMs, run?.CpuMs, run?.PeakRssKiB, fields?.Vendor, fields?.Date, fields?.TotalCents,
                     fields?.VatCents, fields?.VatNumber, truth?.Vendor, truth?.Date, truth?.TotalCents, truth?.VatCents,
                     truth?.VatNumber, matches?.Vendor, matches?.Date, matches?.TotalCents, matches?.VatCents,
-                    matches?.VatNumber, row.Verdict }.Select(CsvCell)).Append("\r\n");
+                    matches?.VatNumber, row.Verdict, row.VerdictStale ? "stale" : row.Verdict is null ? "pending" : "current",
+                    run?.PeakRssKiB is null ? null : BenchmarkMemory.Scope(engine) }.Select(CsvCell)).Append("\r\n");
             }
         }
         return csv.ToString();
@@ -154,19 +177,21 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
     }
 
     private Task<List<ScoreRow>> ScoreRowsAsync(BenchmarkFilter filter, CancellationToken ct) =>
-        Filter(filter).OrderBy(image => image.Name).ThenBy(image => image.Id)
-            .Select(image => new ScoreRow(image.Id, image.Name, image.Category, image.Language,
-                image.GroundTruth == null ? null : image.GroundTruth.Fields, image.Verdict == null ? null : image.Verdict.Choice,
-                image.Results.Select(run => new RunScore(run.Engine, run.Version, run.Fields, run.Error,
+        Filter(filter).OrderBy(row => row.Image.Name).ThenBy(row => row.Image.Id)
+            .Select(row => new ScoreRow(row.Image.Id, row.Image.Name, row.Image.Category, row.Image.Language,
+                row.Image.GroundTruth == null ? null : row.Image.GroundTruth.Fields,
+                row.Image.Verdict == null || !row.Current ? null : row.Image.Verdict.Choice,
+                row.Image.Verdict != null && !row.Current,
+                row.Image.Results.Select(run => new RunScore(run.Engine, run.Version, run.Fields, run.Error,
                     run.LatencyMs, run.CpuMs, run.PeakRssKiB)).ToArray())).ToListAsync(ct);
 
-    private IQueryable<BenchmarkImage> Filter(BenchmarkFilter filter)
+    private IQueryable<ReviewRow> Filter(BenchmarkFilter filter)
     {
-        var query = Flagged;
-        if (filter.Category is { } category) query = query.Where(image => image.Category == category);
-        if (filter.Language is { } language) query = query.Where(image => image.Language == language);
-        if (filter.Labelled is { } labelled) query = query.Where(image => (image.GroundTruth != null) == labelled);
-        if (filter.Verdict is { } verdict) query = query.Where(image => image.Verdict != null && image.Verdict.Choice == verdict);
+        var query = ReviewRows;
+        if (filter.Category is { } category) query = query.Where(row => row.Image.Category == category);
+        if (filter.Language is { } language) query = query.Where(row => row.Image.Language == language);
+        if (filter.Labelled is { } labelled) query = query.Where(row => (row.Image.GroundTruth != null) == labelled);
+        if (filter.Verdict is { } verdict) query = query.Where(row => row.Current && row.Image.Verdict!.Choice == verdict);
         return query;
     }
 
@@ -176,14 +201,20 @@ public sealed class OcrBenchmarkRepository(CompanionDbContext db)
         return new BenchmarkRun(result.Engine, result.Version, fields, result.RawText,
             result.Boxes is null ? null : JsonSerializer.Deserialize<JsonElement>(result.Boxes, Json),
             result.Error, result.LatencyMs, result.CpuMs, result.PeakRssKiB, result.StartedAt,
-            BenchmarkScoring.Compare(truth, fields, result.Error));
+            BenchmarkScoring.Compare(truth, fields, result.Error), result.AttemptId);
     }
 
     private static BenchmarkFields? ReadFields(string? value) =>
         value is null ? null : JsonSerializer.Deserialize<BenchmarkFields>(value, Json);
 
+    private sealed class ReviewRow
+    {
+        public required BenchmarkImage Image { get; init; }
+        public bool Current { get; init; }
+    }
+
     private sealed record ScoreRow(Guid Id, string Name, string Category, string Language,
-        string? Truth, string? Verdict, RunScore[] Runs);
+        string? Truth, string? Verdict, bool VerdictStale, RunScore[] Runs);
     private sealed record RunScore(string Engine, string? Version, string? Fields, string? Error, double LatencyMs,
         double? CpuMs, long? PeakRssKiB);
 }
@@ -193,18 +224,32 @@ public sealed record BenchmarkMatches(bool Vendor, bool Date, bool TotalCents, b
 public sealed record BenchmarkFilter(string? Category = null, string? Language = null, bool? Labelled = null, string? Verdict = null);
 public sealed record BenchmarkPage(IReadOnlyList<BenchmarkListItem> Items, int Total, int Page, int PageSize);
 public sealed record BenchmarkListItem(Guid Id, string Name, string Category, string Language, bool Labelled, string? Verdict,
-    IReadOnlyList<BenchmarkRunStatus> Runs);
+    IReadOnlyList<BenchmarkRunStatus> Runs, bool VerdictStale);
 public sealed record BenchmarkRunStatus(string Engine, string? Error);
 public sealed record BenchmarkDetail(Guid Id, string Name, string Category, string Language, string Sha256,
-    BenchmarkLabel? GroundTruth, BenchmarkVerdict? Verdict, IReadOnlyList<BenchmarkRun> Runs);
+    BenchmarkLabel? GroundTruth, BenchmarkReview? Verdict, IReadOnlyList<BenchmarkRun> Runs);
 public sealed record BenchmarkLabel(BenchmarkFields Fields, string Labeller, DateTimeOffset LabelledAt, string? Notes);
+public sealed record BenchmarkReview(string Choice, Guid Reviewer, DateTimeOffset ReviewedAt, string? Notes, bool Stale);
+public enum BenchmarkVerdictSave { Saved, AttemptsChanged, NotFound }
 public sealed record BenchmarkRun(string Engine, string? Version, BenchmarkFields? Fields, string? RawText, JsonElement? Boxes,
-    string? Error, double LatencyMs, double? CpuMs, long? PeakRssKiB, DateTimeOffset StartedAt, BenchmarkMatches? Matches);
+    string? Error, double LatencyMs, double? CpuMs, long? PeakRssKiB, DateTimeOffset StartedAt, BenchmarkMatches? Matches, Guid AttemptId)
+{
+    public string MemoryScope => BenchmarkMemory.Scope(Engine);
+}
 public sealed record BenchmarkFieldCounts(int Vendor, int Date, int TotalCents, int VatCents, int VatNumber);
 public sealed record BenchmarkEngineSummary(string Engine, int Attempted, int Failed, int Scored, BenchmarkFieldCounts Correct,
-    double? P50LatencyMs, double? P95LatencyMs, double? MeanCpuMs, long? PeakRssKiB);
+    double? P50LatencyMs, double? P95LatencyMs, double? MeanCpuMs, long? PeakRssKiB)
+{
+    public string MemoryScope => BenchmarkMemory.Scope(Engine);
+}
 public sealed record BenchmarkSummary(int Images, int Labelled, IReadOnlyList<BenchmarkEngineSummary> Engines,
     IReadOnlyDictionary<string, int> Verdicts);
+
+internal static class BenchmarkMemory
+{
+    public static string Scope(string engine) =>
+        engine == ExpenseExtraction.PrimaryEngine ? "receipt-process" : "sidecar-lifetime";
+}
 
 public static class BenchmarkScoring
 {
