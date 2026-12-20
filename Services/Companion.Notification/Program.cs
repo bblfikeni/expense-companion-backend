@@ -2,10 +2,12 @@ using Companion.Configuration;
 using Companion.Core.Contact;
 using Companion.Messaging;
 using Companion.Notification;
+using Microsoft.Extensions.Options;
 
 var checkRabbitMq = args is ["--check-rabbitmq"];
 var builder = Host.CreateApplicationBuilder(checkRabbitMq ? [] : args);
 builder.Configuration.AddCompanionAppSettings(builder.Environment);
+builder.Configuration.AddCompanionProductionSecrets(builder.Environment, "Notification");
 builder.Configuration.ValidateCompanionLogging();
 // The built-in error strategy logs the original delivery body, including OTPs.
 // Keep its error-queue handling and log auth delivery failures in NotificationWorker.
@@ -26,6 +28,7 @@ var host = builder.Build();
 host.Services.ValidateCompanionMessaging();
 if (checkRabbitMq)
 {
+    host.Services.GetService<IStartupValidator>()?.Validate();
     Environment.ExitCode = await CompanionDependencyProbe.CheckRabbitMqAsync(host.Services);
     return;
 }

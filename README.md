@@ -170,51 +170,96 @@ queues in that vhost when they run. Any public DNS, TLS and proxy routing are
 configured separately by the infrastructure owner. Seq and Mailpit are local
 development services and are outside the shared deployment.
 
-Put deployment settings in `secrets/deployment.env` or point `DEPLOY_ENV` to a
-private Compose-format environment file. Store it and the API JSON secrets file
-under the root `secrets/` directory or outside the checkout. A root `.env` or
-`.env.*` file is also accepted. Deployment checks both the supplied locations
-and their symlink targets against the Docker build contexts. Restrict access to
-these files and keep them out of version control. Exported environment variables
-can also supply settings. Use Compose quoting for connection strings and values
-containing `$`.
+Put production application credentials in `secrets/secret.json`. Copy
+[`infra/secret.example.json`](infra/secret.example.json) to that path on the
+deployment host or set `COMPANION_SECRETS_FILE` to its location. Populate it
+with production values and keep it out of version control and Docker build
+contexts. The shared deployment mounts the file read-only in the API,
+Extraction, and Notification containers. Give their non-root runtime users
+read access. Each application loads `Shared` and its own section at startup.
+Use `make rotate-secrets` to pick up changes without rebuilding. For a rotation
+that can be reversed, keep the previous file and credentials valid, and point
+`COMPANION_SECRETS_FILE` at a new version of the file. Rollback can then select
+the old mount path. Overwriting the same path gives both releases the new contents.
+
+Use `secrets/deployment.env` or `DEPLOY_ENV` for the Compose settings below.
+Keep both files under the ignored `secrets/` directory or outside the checkout.
+Deployment checks their locations and symlink targets. Development credentials
+stay in the ignored local settings files. Local and staging hosts skip the
+production file.
+
+| JSON setting | Purpose |
+| --- | --- |
+| `Api:ConnectionStrings:CompanionDb`, `Extraction:ConnectionStrings:ExtractionDb` | PostgreSQL connection strings using separate API and extraction roles |
+| `Api:RabbitMq:ConnectionString`, `Extraction:RabbitMq:ConnectionString`, `Notification:RabbitMq:ConnectionString` | Service-specific broker credentials for the same Companion virtual host |
+| `Api:Auth:Jwt:SigningKey`, `Api:Auth:Otps:Pepper` | Independent Base64 secrets, each decoding to at least 32 bytes |
+| `Api:Auth:Turnstile:SecretKey`, `Api:Seq:ApiKey`, `Api:Payfast` | Credentials for enabled Turnstile, Seq and Payfast integrations |
+| `Shared:Contact` | Contact encryption key and recipient shared by the API and Notification |
+| `Notification:Resend`, `Notification:Discord` | Resend API key and verified sender, plus the optional Discord webhook and bot token |
+
+For an existing deployment, move database, broker, signing, contact, Resend
+and Discord credentials from `deployment.env` into the matching JSON
+sections. Move any settings from the former `deployment-api.json` under
+`Api`. Keep your existing production signing and encryption keys during the
+move so sessions, pending codes and encrypted data remain usable.
 
 | Settings | Required by | Value |
 | --- | --- | --- |
-| `COMPANION_API_DB` | API | Npgsql connection string for the existing Companion database |
-| `COMPANION_EXTRACTION_DB` | Extraction | Npgsql connection string using the extraction account for the same database |
-| `COMPANION_API_RABBITMQ`, `COMPANION_EXTRACTION_RABBITMQ`, `COMPANION_NOTIFICATION_RABBITMQ` | Respective services | EasyNetQ connection strings with the broker endpoint, credentials and `virtualHost` |
-| `COMPANION_RABBITMQ_VHOST` | API, Extraction, Notification | Exact name of the pre-provisioned Companion-only vhost |
-| `COMPANION_JWT_SIGNING_KEY`, `COMPANION_OTP_PEPPER` | API | Independent Base64 secrets, each decoding to at least 32 bytes |
-| `COMPANION_API_SECRETS_FILE` | API | Production JSON configuration, default `secrets/deployment-api.json`. Use `{}` if all settings come from the environment. The API container's non-root user needs read access to the file. Compose mounts it read-only. |
-| `Seq:ServerUrl`, `Seq:ApiKey` | API, optional | Set these in the API JSON secrets file to forward request records to a reachable Seq instance. The API also logs requests to the console. |
+| `COMPANION_RABBITMQ_VHOST` | API, Extraction, Notification | Exact name of the dedicated Companion vhost |
+| `COMPANION_SECRETS_FILE` | API, Extraction, Notification, optional | Host path to the production JSON file. Defaults to `secrets/secret.json`. |
 | `COMPANION_WEB_ORIGIN` | API | Exact browser-facing HTTPS web origin for CORS |
 | `COMPANION_WEB_API_URL` | Web | Browser-facing HTTPS API base URL, baked into the web build |
 | `COMPANION_PUBLIC_ORIGIN` | Web SEO | Required canonical HTTPS origin without a path; baked into the web build. Deployment and image builds reject a missing or invalid value. Rebuild when it changes. |
-| `INDEXNOW_KEY` | Web, optional | Runtime IndexNow key (8–128 ASCII letters, digits or hyphens); keep the actual value in the private environment file. |
-| `COMPANION_RESEND_API_KEY`, `COMPANION_RESEND_FROM` | Notification | Resend credential and verified sender |
-| `COMPANION_DISCORD_MODE`, `COMPANION_DISCORD_WEBHOOK_URL`, `COMPANION_DISCORD_AUTH_TOKEN` | Notification, optional | Set these in `secrets/deployment.env`. Mode defaults to `Disabled`. Use `Enabled` with a webhook URL to configure the Discord sender. The bot token is optional. |
+| `INDEXNOW_KEY` | Web, optional | Public verification key served at its matching `.txt` URL |
+| `COMPANION_DISCORD_MODE` | Notification, optional | Defaults to `Disabled`. Use `Enabled` after configuring the webhook in `secret.json`. |
 | `COMPANION_GOOGLE_CLIENT_ID` | API/Web, optional | Public Google OAuth client ID |
 | `COMPANION_API_PORT`, `COMPANION_WEB_PORT`, `COMPANION_REALTIME_PORT` | Respective services, optional | Loopback host ports, default `8080`, `3200`, `5102`. Container ports are `8080`, `3000`, `8080`. |
 
 | Command | Effect |
 | --- | --- |
 | `make help` | List operations |
+| `make provision-rabbitmq RABBITMQ_CONTAINER=<node-container>` | Add the Companion vhost and application accounts on a running node of the existing cluster |
 | `make validate-apps DEPLOY_ENV=/dev/null` | Validate the Compose model offline with defaults. Omit the override to validate using your deployment settings. |
-| `make deploy-apps` | Build and start the API, web, enabled extraction worker and notification worker |
+| `make preflight-apps` | Build a versioned candidate and check production settings, secret mount access and dependencies while the current release stays running |
+| `make deploy-apps` | Build and preflight a candidate, then start those exact images and verify readiness |
 | `make deploy-web` | Build and start one service. Substitute `api`, `extraction`, `notification`, `realtime`, `reporting` or `scheduler` as needed. The last three are currently stubs and are individually opt-in. |
+| `make rotate-secrets` | Preflight and recreate the three credential-consuming services using their current release images |
+| `make rollback-apps` | Restore the prior recorded release of the four apps. Use `make rollback-<service>` to restore one service. |
 | `make health-apps` | Check the four default services. Use `make health-api` (or another service name) for a partial deployment. |
 | `make clean-apps CONFIRM=companion-shared` | Stop and remove all defined Companion app containers in the project, including opt-in services, with their container logs and writable layers |
 | `make clean-web CONFIRM=companion-shared` | Stop and remove only this project's web containers. Use the configured `PROJECT_NAME` as `CONFIRM`. |
+
+For RabbitMQ provisioning, put the vhost name in `secrets/deployment.env`
+as `COMPANION_RABBITMQ_VHOST`. In `secrets/secret.json`, fill in
+`RabbitMq:ConnectionString` under `Api`, `Extraction`, and `Notification`.
+Use the same vhost in each string with an explicit username and password.
+To use a single account, use the same username and password in all three.
+Run `make provision-rabbitmq RABBITMQ_CONTAINER=<node-container>` on the Docker
+context that hosts the existing cluster. The command sends passwords to
+`rabbitmqctl` through standard input and grants new accounts permissions only
+on the configured vhost. It verifies existing passwords and keeps existing
+permission rules. Accounts with broker-level tags or access to other vhosts
+require a separate dedicated account.
 
 For public search indexing and proxy/CDN checks see `docs/seo-audit.md`. The web
 deployment uses the existing external frontend network; the build-time origin and
 runtime key are passed through `docker-compose.yml`. Changing the origin
 requires rebuilding, while changing the key requires recreating the service.
 
-After Compose starts the selected containers, deployment waits for their health
-checks to pass. `DEPLOY_TIMEOUT` defaults to 60 seconds for this readiness phase.
-If a check keeps failing, deployment reports it and returns a nonzero status.
+Before replacing containers, preflight launches one-off probes from the candidate
+images. The API checks for pending migrations without applying them. Extraction
+checks its database grants, and each broker client checks connectivity. Have the
+database owner apply compatible migrations before running deployment.
+
+After Compose starts the selected containers, deployment checks readiness in
+parallel. `DEPLOY_TIMEOUT` defaults to 60 seconds for this phase. A failed
+rollout restores the previous containers where a recovery point exists and
+returns a nonzero status. The pipeline retains versioned images locally and
+records release configuration under `secrets/releases/` on the deployment host.
+Keep these images and records available for rollback. On the first managed rollout
+of an existing stack, the fallback retains its running images and uses the
+supplied deployment settings. Later rollbacks restore the recorded settings.
+Database migrations and contents of mounted files are outside image rollback.
 API `/health` checks PostgreSQL. Web `/` and Realtime `/health` check HTTP
 responses. API, Extraction, and Notification open authenticated RabbitMQ
 channels using their own service settings. Extraction also checks its required
@@ -285,8 +330,8 @@ returns `503` for the contact endpoint.
 
 The API reads the `Payfast` configuration section. Debug loads shared defaults
 from `appsettings.Development.json` and private values from the ignored
-`appsettings.Development.Local.json`. For Docker, supply that section in the API
-JSON file from `secrets/`, mounted read-only at `/app/secrets.json` by Compose.
+`appsettings.Development.Local.json`. In the shared production deployment,
+put the merchant credentials in `Api:Payfast` in `secrets/secret.json`.
 Environment variables such as `Payfast__Enabled` can override individual settings.
 
 - Start with `Enabled=true` and `Sandbox=true` using `MerchantId`, `MerchantKey`
@@ -459,8 +504,9 @@ their regular virtual host, and configure a verified sender and API key.
   captures its auth and messaging options at startup, so restart after changing them.
   Debug builds of the API always select Development and load `appsettings.json`
   followed by `appsettings.Development.json` and any local Development overrides.
-  Keep local secrets in the ignored `.Local.json` file. The API loads deployment
-  secrets files in Release builds. Set `DOTNET_ENVIRONMENT=Development` when
+  Keep local secrets in the ignored `.Local.json` file. The shared deployment
+  sets `SECRETS_FILE_PATH` for the API, Extraction and Notification in Production.
+  Set `DOTNET_ENVIRONMENT=Development` when
   running workers to load their local Development files. The Realtime launch
   profile selects Development.
 

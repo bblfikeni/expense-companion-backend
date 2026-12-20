@@ -6,5 +6,6 @@ web/
 .env
 .env.*
 secrets/
+**/secret.json
 **/appsettings.Development.json
 **/appsettings.Development.Local.json

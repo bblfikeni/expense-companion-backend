@@ -41,6 +41,7 @@ internal static class Program
     internal static void Configure(HostApplicationBuilder builder)
     {
         builder.Configuration.AddCompanionAppSettings(builder.Environment);
+        builder.Configuration.AddCompanionProductionSecrets(builder.Environment, "Extraction");
         builder.Configuration.ValidateCompanionLogging();
 
         var section = builder.Configuration.GetSection(ExtractionOptions.SectionName);

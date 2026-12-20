@@ -20,6 +20,22 @@ public sealed class CompanionPersistenceTests : IAsyncLifetime
     public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
+    public async Task DeploymentSchemaCheckRejectsPendingMigrationsWithoutApplyingThem()
+    {
+        using var host = CompanionHosts.Build(await _postgres.CreateEmptyDatabaseAsync());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            host.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1));
+        Assert.Contains("still missing", error.Message);
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CompanionDbContext>();
+        Assert.Empty(await db.Database.GetAppliedMigrationsAsync());
+
+        await host.ApplyCompanionMigrationsAsync();
+        await host.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1);
+    }
+
+    [Fact]
     public async Task PublicId_IsGenerated_ByTheDatabase()
     {
         var connectionString = await _postgres.CreateEmptyDatabaseAsync();

@@ -32,18 +32,17 @@ try
     Log.Information("Starting Companion.Api");
 
     var checkRabbitMq = args is ["--check-rabbitmq"];
+    var checkSchema = args is ["--check-schema"];
     var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     {
-        Args = checkRabbitMq ? [] : args,
+        Args = checkRabbitMq || checkSchema ? [] : args,
 #if DEBUG
         EnvironmentName = Environments.Development,
 #endif
     });
 
     builder.Configuration.AddCompanionAppSettings(builder.Environment);
-#if !DEBUG
-    builder.Configuration.AddEnvironmentSecrets(builder.Environment);
-#endif
+    builder.Configuration.AddCompanionProductionSecrets(builder.Environment, "Api");
     builder.Configuration.ValidateCompanionLogging();
     builder.Configuration.ValidateCompanionAllowedHosts();
     var payfast = builder.Configuration.GetSection(PayfastOptions.SectionName).Get<PayfastOptions>() ?? new PayfastOptions();
@@ -136,6 +135,13 @@ try
     if (checkRabbitMq)
     {
         Environment.ExitCode = await CompanionDependencyProbe.CheckRabbitMqAsync(app.Services);
+        return;
+    }
+
+    if (checkSchema)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.EnsureCompanionMigrationsAppliedAsync(maxAttempts: 1, cancellationToken: timeout.Token);
         return;
     }
 

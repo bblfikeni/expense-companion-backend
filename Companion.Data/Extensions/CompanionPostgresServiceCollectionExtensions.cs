@@ -43,8 +43,8 @@ public static class CompanionPostgresServiceCollectionExtensions
         {
             throw new InvalidOperationException(
                 $"Connection string '{connectionStringName}' is missing or empty. " +
-                $"Set it under 'ConnectionStrings:{connectionStringName}' (e.g. in appsettings.json) " +
-                $"or override it with the 'ConnectionStrings__{connectionStringName.Replace(":", "__")}' environment variable.");
+                $"Configure 'ConnectionStrings:{connectionStringName}' in the production secret file or local settings, " +
+                $"or set the 'ConnectionStrings__{connectionStringName.Replace(":", "__")}' environment variable.");
         }
 
         ValidateConnectionString(connectionStringName, connectionString);

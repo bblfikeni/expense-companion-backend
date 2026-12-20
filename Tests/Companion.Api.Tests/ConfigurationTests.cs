@@ -250,10 +250,16 @@ public sealed class ConfigurationTests : IDisposable
     }
 
     [Fact]
-    public void ProductionSecrets_LoadFromAbsolutePath_BelowEnvironmentOverrides()
+    public void ProductionSecrets_LoadSharedAndServiceValues_BelowEnvironmentOverrides()
     {
-        var secretsPath = Path.Combine(_contentRoot, "deployment.json");
-        File.WriteAllText(secretsPath, """{"Layered":"secrets","Database":{"ApplyMigrationsOnStartup":true}}""");
+        var secretsPath = Path.Combine(_contentRoot, "secret.json");
+        File.WriteAllText(secretsPath, """
+            {
+                "Shared": { "Layered": "shared", "SharedOnly": "shared", "Database": { "ApplyMigrationsOnStartup": true } },
+                "Api": { "Layered": "api-secret", "ApiOnly": "api-secret" },
+                "Extraction": { "Layered": "extraction-secret", "ExtractionOnly": "extraction-secret" }
+            }
+            """);
         var previousPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
         var prefix = $"COMPANION_CONFIG_TEST_{Guid.NewGuid():N}_";
         var migrationSetting = prefix + "Database__ApplyMigrationsOnStartup";
@@ -265,16 +271,70 @@ public sealed class ConfigurationTests : IDisposable
             using var config = (ConfigurationRoot)new ConfigurationBuilder()
                 .AddEnvironmentVariables(prefix)
                 .AddCompanionAppSettings(production)
-                .AddEnvironmentSecrets(production)
+                .AddCompanionProductionSecrets(production, "Api")
                 .Build();
 
-            Assert.Equal("secrets", config["Layered"]);
+            Assert.Equal("api-secret", config["Layered"]);
+            Assert.Equal("shared", config["SharedOnly"]);
             Assert.Equal("false", config["Database:ApplyMigrationsOnStartup"]);
+            Assert.Null(config["ExtractionOnly"]);
+            Assert.Null(config["Api:ApiOnly"]);
         }
         finally
         {
             Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", previousPath);
             Environment.SetEnvironmentVariable(migrationSetting, null);
+        }
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Staging")]
+    [InlineData("Testing")]
+    public void ProductionSecrets_AreIgnoredOutsideProduction_EvenIfExplicitlyMounted(string environmentName)
+    {
+        var secretsPath = Path.Combine(_contentRoot, "secret.json");
+        File.WriteAllText(secretsPath, """{"Api":{"Layered":"production-only"}}""");
+        var previousPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
+        Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", secretsPath);
+        try
+        {
+            var environment = EnvironmentFor(environmentName);
+            using var config = (ConfigurationRoot)new ConfigurationBuilder()
+                .AddCompanionAppSettings(environment)
+                .AddCompanionProductionSecrets(environment, "Api")
+                .Build();
+
+            Assert.Equal("base", config["Layered"]);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", previousPath);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"Api":{"Secret":"private-value",}} invalid""")]
+    public void ProductionSecrets_RejectAnUnavailableOrMalformedMountWithoutPrintingValues(string? contents)
+    {
+        var secretsPath = Path.Combine(_contentRoot, "secret.json");
+        if (contents is not null)
+            File.WriteAllText(secretsPath, contents);
+        var previousPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
+        Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", secretsPath);
+        try
+        {
+            var production = EnvironmentFor("Production");
+            var error = Assert.Throws<InvalidOperationException>(() => new ConfigurationBuilder()
+                .AddCompanionAppSettings(production)
+                .AddCompanionProductionSecrets(production, "Api"));
+            Assert.Contains("SECRETS_FILE_PATH", error.Message);
+            Assert.DoesNotContain("private-value", error.ToString());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SECRETS_FILE_PATH", previousPath);
         }
     }
 

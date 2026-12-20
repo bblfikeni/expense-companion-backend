@@ -12,6 +12,7 @@ artifacts/
 ## Secrets / local configuration
 .env
 secrets/
+secret.json
 **/appsettings.Development.Local.json
 
 ## OS

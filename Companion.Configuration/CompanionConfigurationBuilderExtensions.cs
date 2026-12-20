@@ -1,6 +1,7 @@
 using Companion.Core.Extensions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.Hosting;
 
 namespace Companion.Configuration;
@@ -68,111 +69,48 @@ public static class CompanionConfigurationBuilderExtensions
         };
 
     /// <summary>
-    /// Adds secrets file(s) to the configuration provider pipeline.
-    /// Precedence (lowest to highest):
-    ///   - Production: single explicit path /app/secrets.json (configurable via SECRETS_FILE_PATH env var),
-    ///     fails startup if missing/unreadable.
-    ///   - Development: backend/Secrets/secrets.json (upward search, optional),
-    ///     plus backend/Secrets/secrets.{Environment}.json if it exists.
-    ///   - Environment variables and command-line arguments (added by the host pipeline)
-    ///     always take precedence over these secret file providers.
+    /// Loads the shared and service-specific sections of the explicitly mounted
+    /// production secret file, before environment and command-line overrides.
     /// </summary>
-    public static IConfigurationBuilder AddEnvironmentSecrets(
+    public static IConfigurationBuilder AddCompanionProductionSecrets(
         this IConfigurationBuilder configuration,
-        IHostEnvironment environment)
+        IHostEnvironment environment,
+        string service)
     {
-        ArgumentNullException.ThrowIfNull(configuration);
-        ArgumentNullException.ThrowIfNull(environment);
+        if (!environment.IsCompanionEnvironment(Environments.Production))
+            return configuration;
 
-        string envName = environment.EnvironmentName;
+        var path = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
+        if (string.IsNullOrWhiteSpace(path))
+            return configuration;
+        if (!Path.IsPathFullyQualified(path))
+            throw new InvalidOperationException("SECRETS_FILE_PATH must be an absolute path.");
 
-        if (environment.IsCompanionEnvironment(Environments.Production))
+        try
         {
-            // Production: load only the explicit path /app/secrets.json
-            string? secretsPath = Environment.GetEnvironmentVariable("SECRETS_FILE_PATH");
-            if (string.IsNullOrWhiteSpace(secretsPath))
+            using var stream = File.OpenRead(path);
+            using var secrets = (ConfigurationRoot)new ConfigurationBuilder().AddJsonStream(stream).Build();
+            var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var section in new[] { "Shared", service })
             {
-                secretsPath = "/app/secrets.json";
+                foreach (var (key, value) in secrets.GetSection(section).AsEnumerable(makePathsRelative: true))
+                {
+                    if (key.Length > 0 && value is not null)
+                        values[key] = value;
+                }
             }
 
-            if (!File.Exists(secretsPath))
-            {
-                throw new InvalidOperationException(
-                    $"Secrets file not found at '{secretsPath}'. " +
-                    "Set the SECRETS_FILE_PATH environment variable to point to a valid secrets file, " +
-                    "or ensure /app/secrets.json is mounted when running in Docker.");
-            }
-
-            // Note: File permission checks are omitted because File.IsReadable is not available
-            // on all platforms/.NET versions. The file is assumed readable if it exists.
-
-            var productionSecrets = new JsonConfigurationSource
-            {
-                Path = secretsPath,
-                Optional = false,
-            };
-            productionSecrets.ResolveFileProvider();
-
-            var settings = FindJsonSource(configuration, $"appsettings.{envName}.json")
+            var settings = FindJsonSource(configuration, $"appsettings.{environment.EnvironmentName}.json")
                 ?? FindJsonSource(configuration, "appsettings.Production.json")
                 ?? FindJsonSource(configuration, "appsettings.json");
             var index = settings is null ? 0 : configuration.Sources.IndexOf(settings) + 1;
-            configuration.Sources.Insert(index, productionSecrets);
+            configuration.Sources.Insert(index, new MemoryConfigurationSource { InitialData = values });
         }
-        else
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
         {
-            // Development (or any non-production environment)
-            string? devSecretsPath = FindUpwardSecrets(environment.ContentRootPath, "secrets.json");
-            if (devSecretsPath != null && File.Exists(devSecretsPath))
-            {
-                configuration.Sources.Add(new JsonConfigurationSource
-                {
-                    Path = devSecretsPath,
-                    Optional = true,
-                });
-            }
-
-            // Also try secrets.{Environment}.json if it exists in the same directory
-            if (devSecretsPath != null)
-            {
-                string envSpecificPath = Path.Combine(
-                    Directory.GetParent(devSecretsPath)?.FullName ?? "",
-                    $"secrets.{envName}.json");
-                if (File.Exists(envSpecificPath))
-                {
-                    configuration.Sources.Add(new JsonConfigurationSource
-                    {
-                        Path = envSpecificPath,
-                        Optional = true,
-                    });
-                }
-            }
+            throw new InvalidOperationException("Could not read a valid production secret.json from SECRETS_FILE_PATH.");
         }
 
         return configuration;
-    }
-
-    /// <summary>
-    /// Searches upward from the given root path for a secrets file named <paramref name="fileName"/>.
-    /// Returns the first match found by traversing parent directories.
-    /// </summary>
-    private static string? FindUpwardSecrets(string root, string fileName)
-    {
-        var dir = root;
-        while (true)
-        {
-            var path = Path.Combine(dir, fileName);
-            if (File.Exists(path))
-            {
-                return path;
-            }
-            var parent = Directory.GetParent(dir);
-            if (parent is null || parent.FullName == dir)
-            {
-                break; // reached filesystem root
-            }
-            dir = parent.FullName;
-        }
-        return null;
     }
 }

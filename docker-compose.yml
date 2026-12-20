@@ -14,6 +14,14 @@ x-worker: &worker
   tmpfs:
     - /run/companion-health:rw,nosuid,nodev,noexec,mode=1777,size=1m
 
+x-production-secrets: &production-secrets
+  - type: bind
+    source: ${COMPANION_SECRETS_FILE:-./secrets/secret.json}
+    target: /run/secrets/secret.json
+    read_only: true
+    bind:
+      create_host_path: false
+
 x-api-build: &api-build
   context: .
   dockerfile: Services/Companion.Api/Dockerfile
@@ -223,35 +231,26 @@ services:
   # Shared infrastructure deployment, managed by the root Makefile.
   companion-api:
     <<: *app
+    image: ${COMPOSE_PROJECT_NAME}/companion-api:${COMPANION_RELEASE_TAG:-local}
     profiles: [shared]
     build: *api-build
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      SECRETS_FILE_PATH: /run/secrets/secret.json
       Database__ApplyMigrationsOnStartup: "false"
       ReverseProxy__TrustedProxyAddresses: ${COMPANION_API_TRUSTED_PROXIES:-}
       Contact__RequireForwardedClientAddress: "true"
-      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
-      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
-      ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
-      RabbitMq__ConnectionString: ${COMPANION_API_RABBITMQ:-}
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
-      Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
-      Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
       Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
       Cors__AllowedOrigins: ${COMPANION_WEB_ORIGIN:-}
-    volumes:
-      - type: bind
-        source: ${COMPANION_API_SECRETS_FILE:-./secrets/deployment-api.json}
-        target: /app/secrets.json
-        read_only: true
-        bind:
-          create_host_path: false
+    volumes: *production-secrets
     ports:
       - "127.0.0.1:${COMPANION_API_PORT:-8080}:8080"
     networks: [backend, frontend]
 
   companion-web:
     <<: *app
+    image: ${COMPOSE_PROJECT_NAME}/companion-web:${COMPANION_RELEASE_TAG:-local}
     profiles: [shared]
     build:
       <<: *web-build
@@ -268,47 +267,49 @@ services:
 
   companion-extraction:
     <<: *worker
+    image: ${COMPOSE_PROJECT_NAME}/companion-extraction:${COMPANION_RELEASE_TAG:-local}
     profiles: [shared]
     build: *extraction-build
     environment:
+      DOTNET_ENVIRONMENT: Production
+      SECRETS_FILE_PATH: /run/secrets/secret.json
       Extraction__Enabled: "true"
       Extraction__PaddleShadow__Enabled: ${COMPANION_PADDLE_SHADOW_ENABLED:-false}
-      ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
-      RabbitMq__ConnectionString: ${COMPANION_EXTRACTION_RABBITMQ:-}
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
       Health__WorkerReadyFile: /run/companion-health/subscribed
+    volumes: *production-secrets
     networks: [backend, ocr-shadow]
 
   companion-notification:
     <<: *worker
+    image: ${COMPOSE_PROJECT_NAME}/companion-notification:${COMPANION_RELEASE_TAG:-local}
     profiles: [shared]
     build: *notification-build
     command: [Companion.Notification.dll]
     environment:
-      RabbitMq__ConnectionString: ${COMPANION_NOTIFICATION_RABBITMQ:-}
+      DOTNET_ENVIRONMENT: Production
+      SECRETS_FILE_PATH: /run/secrets/secret.json
       RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
-      Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
-      Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
-      Resend__ApiKey: ${COMPANION_RESEND_API_KEY:-}
-      Resend__From: ${COMPANION_RESEND_FROM:-}
       Discord__Mode: ${COMPANION_DISCORD_MODE:-Disabled}
-      Discord__WebhookUrl: ${COMPANION_DISCORD_WEBHOOK_URL:-}
-      Discord__AuthToken: ${COMPANION_DISCORD_AUTH_TOKEN:-}
       Health__WorkerReadyFile: /run/companion-health/subscribed
+    volumes: *production-secrets
     networks: [backend]
 
   companion-realtime:
     <<: *realtime
+    image: ${COMPOSE_PROJECT_NAME}/companion-realtime:${COMPANION_RELEASE_TAG:-local}
     profiles: [stubs]
     networks: [frontend]
 
   companion-reporting:
     <<: *reporting
+    image: ${COMPOSE_PROJECT_NAME}/companion-reporting:${COMPANION_RELEASE_TAG:-local}
     profiles: [stubs]
     networks: [backend]
 
   companion-scheduler:
     <<: *scheduler
+    image: ${COMPOSE_PROJECT_NAME}/companion-scheduler:${COMPANION_RELEASE_TAG:-local}
     profiles: [stubs]
     networks: [backend]
 
