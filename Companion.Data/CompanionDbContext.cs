@@ -101,6 +101,27 @@ public class CompanionDbContext
                 .HasDatabaseName("ix_outbox_messages_unpublished");
         });
 
+        builder.Entity<MessageLog>(entity =>
+        {
+            entity.ToTable("message_log");
+
+            entity.Property(e => e.Type).HasColumnType("text");
+            entity.Property(e => e.Channel).HasMaxLength(100);
+            entity.Property(e => e.Recipient).HasMaxLength(255);
+            entity.Property(e => e.Status).HasMaxLength(50);
+            entity.Property(e => e.CreatedAt).HasColumnType("timestamp with time zone");
+        });
+
+        builder.Entity<AuditLog>(entity =>
+        {
+            entity.ToTable("audit_log");
+
+            entity.Property(e => e.Actor).HasMaxLength(255);
+            entity.Property(e => e.Target).HasMaxLength(255);
+            entity.Property(e => e.Action).HasMaxLength(100);
+            entity.Property(e => e.CreatedAt).HasColumnType("timestamp with time zone");
+        });
+
         builder.Entity<OtpCode>(entity =>
         {
             entity.ToTable("otp_codes");
@@ -369,4 +390,9 @@ public class CompanionDbContext
     public DbSet<Expense> Expenses => Set<Expense>();
     public DbSet<ExpenseImage> ExpenseImages => Set<ExpenseImage>();
     public DbSet<ExpenseImageBlob> ExpenseImageBlobs => Set<ExpenseImageBlob>();
+
+    public DbSet<MessageLog> MessageLogs => Set<MessageLog>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<Profile> Profiles => Set<Profile>();
 }

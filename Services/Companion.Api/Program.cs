@@ -7,6 +7,7 @@ using Companion.Api.Features.Contact;
 using Companion.Api.Features.Expenses;
 using Companion.Api.Features.Images;
 using Companion.Api.Features.OcrBenchmark;
+using Companion.Api.Features.Admin;
 using Companion.Api.Middleware;
 using Companion.Api.Options;
 using Companion.Api.Services;
@@ -113,6 +114,8 @@ try
     {
         options.AddPolicy("images:read", policy => policy.RequireClaim(Role.PermissionClaimType, "images:read", Role.PlatformPermission));
         options.AddPolicy("images:write", policy => policy.RequireClaim(Role.PermissionClaimType, "images:write", Role.PlatformPermission));
+        options.AddPolicy(AdminEndpoints.AdminPolicy, policy => policy.RequireRole(Role.PlatformAdmin)
+            .RequireClaim(Role.PermissionClaimType, Role.PlatformPermission));
         options.AddPolicy(OcrBenchmarkEndpoints.Policy, policy => policy.RequireRole(Role.PlatformAdmin)
             .RequireClaim(Role.PermissionClaimType, Role.PlatformPermission));
     });
@@ -169,6 +172,7 @@ try
     app.MapHealthChecks("/health");
 
     app.MapAuthEndpoints();
+    app.MapAdminEndpoints();
     app.MapContactEndpoints();
     app.MapPayfastEndpoints(payfast);
     app.MapExpenseCaptureEndpoints();
