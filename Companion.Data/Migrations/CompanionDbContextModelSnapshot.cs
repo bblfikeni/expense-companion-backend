@@ -1425,7 +1425,7 @@ namespace Companion.Data.Migrations
                         .HasForeignKey("ProfileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("fk_billing_checkouts_users_profile_id");
+                        .HasConstraintName("fk_billing_checkouts_profile_profile_id");
 
                     b.Navigation("Profile");
                 });
@@ -1478,7 +1478,7 @@ namespace Companion.Data.Migrations
                         .HasForeignKey("UploadedByProfileId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_expense_images_users_uploaded_by_profile_id");
+                        .HasConstraintName("fk_expense_images_profile_uploaded_by_profile_id");
 
                     b.Navigation("Expense");
 
@@ -1516,7 +1516,7 @@ namespace Companion.Data.Migrations
                         .HasForeignKey("ProfileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("fk_otp_codes_users_profile_id");
+                        .HasConstraintName("fk_otp_codes_profile_profile_id");
 
                     b.Navigation("Profile");
                 });
@@ -1528,7 +1528,7 @@ namespace Companion.Data.Migrations
                         .HasForeignKey("ProfileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("fk_refresh_tokens_users_profile_id");
+                        .HasConstraintName("fk_refresh_tokens_profile_profile_id");
 
                     b.Navigation("Profile");
                 });
@@ -1539,7 +1539,7 @@ namespace Companion.Data.Migrations
                         .WithMany()
                         .HasForeignKey("BillingProfileId")
                         .OnDelete(DeleteBehavior.SetNull)
-                        .HasConstraintName("fk_workspaces_users_billing_profile_id");
+                        .HasConstraintName("fk_workspaces_profile_billing_profile_id");
 
                     b.Navigation("BillingProfile");
                 });
@@ -1551,7 +1551,7 @@ namespace Companion.Data.Migrations
                         .HasForeignKey("ProfileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("fk_workspace_memberships_users_profile_id");
+                        .HasConstraintName("fk_workspace_memberships_profile_profile_id");
 
                     b.HasOne("Companion.Data.Models.Workspace", "Workspace")
                         .WithMany()

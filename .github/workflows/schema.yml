@@ -1,0 +1,29 @@
+name: Backend schema
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  model-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore EF tooling
+        run: dotnet tool restore
+      - name: Build API and data projects
+        run: dotnet build Services/Companion.Api/Companion.Api.csproj --configuration Release
+      - name: Verify EF model matches committed migrations
+        env:
+          ConnectionStrings__CompanionDb: Host=127.0.0.1;Database=companion_model_check
+        run: >-
+          dotnet ef migrations has-pending-model-changes
+          --no-build --configuration Release
+          --project Companion.Data --startup-project Services/Companion.Api

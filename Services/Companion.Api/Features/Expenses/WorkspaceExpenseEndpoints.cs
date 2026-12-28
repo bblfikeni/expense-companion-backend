@@ -61,6 +61,7 @@ internal static class WorkspaceExpenseEndpoints
         var ledger = app.MapGroup("/api/expenses");
         ledger.MapGet("", List).RequireAuthorization("images:read");
         ledger.MapGet("/{expenseId:guid}", Get).RequireAuthorization("images:read");
+        ledger.MapPost("/duplicate-check", CheckDuplicates).RequireAuthorization("images:read");
         ledger.MapPost("/manual", CreateManual).RequireAuthorization("images:write");
         ledger.MapPut("/{expenseId:guid}/review", Review).RequireAuthorization("images:write")
             .WithMetadata(new RequiresEntitlement(EntitlementAction.EditExpense));
@@ -77,6 +78,48 @@ internal static class WorkspaceExpenseEndpoints
     {
         var record = await repository.FindExpenseAsync(ProfileId(user), expenseId, ct);
         return record is null ? Results.NotFound() : Results.Ok(record);
+    }
+
+    private static async Task<IResult> CheckDuplicates(ExpenseDuplicateCheckRequest request, HttpContext context,
+        WorkspaceExpenseRepository repository, CancellationToken ct)
+    {
+        var hashes = request.ImageHashes ?? [];
+        if (!IsValidDuplicateCheck(request, hashes))
+            return Results.Problem(statusCode: 400, title: "Enter valid expense details or image hashes.");
+
+        var matches = await repository.FindDuplicatesAsync(ProfileId(context.User), request.WorkspaceId,
+            request.CurrentExpenseId, request.Date, request.SupplierName, request.TotalAmountCents,
+            hashes.Select(hash => hash!.ToLowerInvariant()).Distinct().ToArray(), ct);
+        if (matches is null) return Results.NotFound();
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new { matches });
+    }
+
+    private static bool IsValidDuplicateCheck(ExpenseDuplicateCheckRequest request, string?[] hashes)
+    {
+        if (request.WorkspaceId == Guid.Empty || request.CurrentExpenseId == Guid.Empty)
+            return false;
+        if (request.WorkspaceId is null && request.CurrentExpenseId is null)
+            return false;
+
+        var hasDetails = request.Date.HasValue || request.TotalAmountCents.HasValue || request.SupplierName is not null;
+        if (!hasDetails && request.CurrentExpenseId is null && hashes.Length == 0)
+            return false;
+        if (hasDetails && !HasValidDuplicateDetails(request))
+            return false;
+
+        return hashes.Length <= PostgresImageStore.MaxImages &&
+            hashes.All(hash => hash is { Length: 64 } && hash.All(Uri.IsHexDigit));
+    }
+
+    private static bool HasValidDuplicateDetails(ExpenseDuplicateCheckRequest request)
+    {
+        var hasDate = request.Date is { } date && date != DateOnly.MinValue;
+        var hasSupplier = request.SupplierName?.Trim().Length is > 0 and <= 255;
+        var hasTotal = request.TotalAmountCents is
+            >= -MaximumAmountCents and <= MaximumAmountCents and not 0;
+        return hasDate && hasSupplier && hasTotal;
     }
 
     private static async Task<IResult> CreateManual(ManualExpenseRequest request, ClaimsPrincipal user, WorkspaceExpenseRepository repository, CancellationToken ct)
@@ -131,3 +174,5 @@ internal static class WorkspaceExpenseEndpoints
 
 internal sealed record WorkspaceUpdate(string? Name, string? BusinessType, string? VatNumber);
 internal sealed record ManualExpenseRequest(Guid WorkspaceId, Guid RequestId, ExpenseFields? Record);
+internal sealed record ExpenseDuplicateCheckRequest(Guid? WorkspaceId, Guid? CurrentExpenseId, DateOnly? Date,
+    string? SupplierName, long? TotalAmountCents, string?[]? ImageHashes);

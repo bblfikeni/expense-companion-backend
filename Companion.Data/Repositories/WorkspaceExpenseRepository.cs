@@ -37,6 +37,62 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
         => Project(Records(db, profile).Where(expense => expense.PublicId == expenseId && expense.Status == "Recorded"), db)
             .SingleOrDefaultAsync(ct);
 
+    public async Task<IReadOnlyList<ExpenseDuplicateMatch>?> FindDuplicatesAsync(Guid profile, Guid? workspaceId,
+        Guid? currentExpenseId, DateOnly? date, string? supplier, long? totalAmountCents, string[] imageHashes, CancellationToken ct)
+    {
+        var records = Records(db, profile);
+        if (workspaceId is { } workspace)
+            records = records.Where(expense => expense.Workspace.PublicId == workspace);
+
+        int? currentId = null;
+        if (currentExpenseId is { } expenseId)
+        {
+            var current = await records.Where(expense => expense.PublicId == expenseId && expense.Status != Expense.ExpiredDraftStatus)
+                .Select(expense => new { expense.Id, expense.WorkspaceId }).SingleOrDefaultAsync(ct);
+            if (current is null) return null;
+            currentId = current.Id;
+            records = records.Where(expense => expense.WorkspaceId == current.WorkspaceId && expense.Id != current.Id);
+        }
+        else if (!await Memberships(db, profile).AnyAsync(member => member.Workspace.PublicId == workspaceId, ct))
+        {
+            return null;
+        }
+
+        var storedHashes = db.ExpenseImages.Where(image => image.ExpenseId == currentId).Select(image => image.Sha256);
+        var candidates = records
+            .Where(expense => expense.Status == "Recorded" && expense.SupplierName != null &&
+                expense.ExpenseDate != null && expense.TotalAmountCents != null)
+            .Select(expense => new
+            {
+                expense.PublicId,
+                SupplierName = expense.SupplierName!,
+                Date = expense.ExpenseDate!.Value,
+                TotalAmountCents = expense.TotalAmountCents!.Value,
+                SameFile = db.ExpenseImages.Any(image => image.ExpenseId == expense.Id &&
+                    (imageHashes.Contains(image.Sha256) || storedHashes.Contains(image.Sha256))),
+            })
+            .Where(expense => expense.SameFile ||
+                (date != null && expense.Date == date && expense.TotalAmountCents == totalAmountCents))
+            .OrderByDescending(expense => expense.SameFile)
+            .ThenByDescending(expense => expense.Date)
+            .ThenBy(expense => expense.PublicId);
+
+        const int maximumMatches = 5;
+        var normalizedSupplier = NormalizeSupplier(supplier ?? "");
+        List<ExpenseDuplicateMatch> matches = [];
+        await foreach (var expense in candidates.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var isMatch = expense.SameFile || string.Equals(
+                NormalizeSupplier(expense.SupplierName), normalizedSupplier, StringComparison.OrdinalIgnoreCase);
+            if (!isMatch) continue;
+
+            matches.Add(new ExpenseDuplicateMatch(expense.PublicId, expense.SameFile ? "SAME_FILE" : "SAME_DETAILS",
+                expense.SupplierName, expense.Date, expense.TotalAmountCents));
+            if (matches.Count == maximumMatches) break;
+        }
+        return matches;
+    }
+
     public async Task<List<ExpenseRecord>?> ExportExpensesAsync(Guid profile, Guid workspaceId,
         DateOnly? from, DateOnly? through, bool? hasProof, CancellationToken ct)
     {
@@ -153,6 +209,9 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
     }
 
     private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static string NormalizeSupplier(string supplier) =>
+        string.Join(' ', supplier.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
     private static long CreditAmount(long amount) => -Math.Abs(amount);
 }
 
@@ -165,3 +224,4 @@ public sealed record ExpenseFields(DateOnly Date, string? SupplierName, string? 
     string? InvoiceReference, string? DocumentType, long TotalAmountCents, long VatAmountCents, string? CategoryCode, string? Notes);
 public sealed record ExpenseRecord(Guid Id, DateOnly Date, string SupplierName, string? SupplierVatNumber,
     string? InvoiceReference, string DocumentType, long TotalAmountCents, long VatAmountCents, string CategoryCode, string? Notes, bool HasProof);
+public sealed record ExpenseDuplicateMatch(Guid ExpenseId, string MatchType, string SupplierName, DateOnly Date, long TotalAmountCents);
