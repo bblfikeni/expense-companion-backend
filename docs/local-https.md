@@ -1,6 +1,60 @@
 # Local HTTPS development
 
-Use the HTTPS dev server for receipt capture and PWA testing on your computer and on phones connected to the same local network. Run the frontend commands from `web/`.
+## Docker Compose
+
+Run from the repository root with Node.js, mkcert, and an existing mkcert CA.
+
+```sh
+make dev-certs
+make dev-up
+```
+
+Open `https://localhost:8443` or check the gateway at `https://localhost:8443/health`.
+HTTP on port 8081 redirects to HTTPS. Caddy keeps the web app and API on one
+origin with real authentication and no HSTS. The script reuses the CA and
+stores only the leaf and its key under the gitignored `.dev-tls/` directory.
+If the host does not trust the CA yet, run `mkcert -install` only after agreeing
+to add that CA to the host trust store.
+
+For a phone on the same trusted LAN, set `SARS_DEV_BIND_ADDRESS` to the development
+machine's LAN IPv4 address in the ignored `.env`. Set `SARS_DEV_PUBLIC_ORIGIN` to
+the preferred HTTPS LAN origin, including the port. Set `SARS_DEV_JWT_SIGNING_KEY`
+and `SARS_DEV_OTP_PEPPER` to independently generated local-only values using
+`openssl rand -base64 48`. Changing them invalidates existing access tokens and
+outstanding codes. Generate a leaf for that
+address and, if you use one, the hostname. For example:
+
+```sh
+node web/scripts/setup-https.mjs --compose --ip 192.168.1.20 --host companion.local
+docker compose -f docker-compose-dev.yml up -d --build --wait
+docker compose -f docker-compose-dev.yml restart caddy
+```
+
+With an explicit LAN IP binding, browse the LAN URL from both devices. The phone
+must resolve any hostname you choose. Allow inbound TCP 8443 on the private
+network and TCP 8081 if you want the redirect. Docker Desktop publishes onto the
+host. With a Docker engine running inside WSL2 in NAT mode, map the Windows LAN
+ports to the WSL address using Windows port forwarding and allow them on the
+private firewall profile. Include the Windows LAN IP or hostname in the leaf.
+On Android and iOS, install only the public CA certificate as described below.
+
+When the IP changes, update the bind address and canonical origin, rerun the
+certificate command, and rebuild and restart as above. On a second Compose
+project, use a separate proxy subnet and address if the defaults are in use.
+For removal, use `docker compose -f docker-compose-dev.yml down` to stop the
+stack and retain its named volumes. Remove the local leaf files when you no
+longer need them. Remove CA trust from the host and phone only if you no longer
+use that mkcert CA for other projects.
+
+Email verification and reset templates use codes without links. For Google
+sign-in, register the exact HTTPS browser origin with the development client.
+Any configured PayFast return and cancel URLs should use your HTTPS dev origin.
+Keep PayFast in sandbox mode. A private LAN callback is unavailable to PayFast.
+
+## Standalone Vite dev server
+
+Run the frontend commands below from `web/` if you want the standalone Vite
+server for frontend development.
 
 ## Prerequisites
 

@@ -6,6 +6,7 @@ using Companion.Api.Features.Billing;
 using Companion.Api.Features.Contact;
 using Companion.Api.Features.Expenses;
 using Companion.Api.Features.Images;
+using Companion.Api.Features.Proofs;
 using Companion.Api.Features.OcrBenchmark;
 using Companion.Api.Features.Admin;
 using Companion.Api.Middleware;
@@ -130,6 +131,7 @@ try
     images.Validate();
     builder.Services.AddSingleton(images);
     builder.Services.AddHostedService<ImageDraftCleanupWorker>();
+    builder.Services.AddSingleton<PdfInspector>();
     var database = builder.Configuration.GetSection(DatabaseStartupOptions.SectionName).Get<DatabaseStartupOptions>() ?? new DatabaseStartupOptions();
 
     var app = builder.Build();
@@ -180,6 +182,7 @@ try
     app.MapWorkspaceExpenseEndpoints();
     app.MapExpenseExportEndpoints();
     app.MapImageEndpoints(images);
+    app.MapExpensePdfEndpoints();
     app.MapOcrBenchmarkEndpoints();
 
     app.MapGet("/api/profile",

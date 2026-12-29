@@ -1,0 +1,21 @@
+{
+	auto_https off
+}
+
+http:// {
+	redir https://{host}:{$DEV_HTTPS_PORT}{uri} 308
+}
+
+https:// {
+	tls /tls/localhost.pem /tls/localhost-key.pem
+	header -Strict-Transport-Security
+
+	@gateway path /api /api/* /health
+	handle @gateway {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

@@ -69,42 +69,6 @@ x-notification-build: &notification-build
     SERVICE: Companion.Notification
 
 services:
-  postgres:
-    profiles: [infra, app]
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-      POSTGRES_DB: ${POSTGRES_DB:-}
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  rabbitmq:
-    profiles: [infra, app]
-    image: rabbitmq:4.0-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-}
-    ports:
-      # Host ports are overridable so this stack can coexist with other local
-      # RabbitMQ instances; the container ports stay fixed.
-      - "${RABBITMQ_PORT:-5672}:5672"
-      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
-    volumes:
-      - rabbitmq-data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
   seq:
     profiles: [infra, app]
     image: datalust/seq:2026.1.17182
@@ -134,11 +98,6 @@ services:
   api:
     profiles: [app]
     build: *api-build
-    depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       Seq__ServerUrl: http://seq:80
@@ -146,7 +105,8 @@ services:
       Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
       Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
       ConnectionStrings__CompanionDb: ${COMPANION_API_DB:-}
-      RabbitMq__ConnectionString: &local-rabbitmq "host=rabbitmq;username=${RABBITMQ_USER:-};password=${RABBITMQ_PASSWORD:-}"
+      RabbitMq__ConnectionString: &local-rabbitmq "${COMPANION_RABBITMQ_CONNECTION_STRING:-}"
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
       Auth__Jwt__SigningKey: ${COMPANION_JWT_SIGNING_KEY:-}
       Auth__Otps__Pepper: ${COMPANION_OTP_PEPPER:-}
       Auth__Google__ClientId: ${COMPANION_GOOGLE_CLIENT_ID:-}
@@ -172,17 +132,13 @@ services:
     profiles: [app]
     init: true
     build: *extraction-build
-    depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
     environment:
       # Enable after applying migrations and provisioning the extraction role.
       Extraction__Enabled: ${COMPANION_EXTRACTION_ENABLED:-false}
       Extraction__PaddleShadow__Enabled: ${COMPANION_PADDLE_SHADOW_ENABLED:-false}
       ConnectionStrings__ExtractionDb: ${COMPANION_EXTRACTION_DB:-}
       RabbitMq__ConnectionString: *local-rabbitmq
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
     networks: [default, ocr-shadow]
 
   paddle-ocr:
@@ -205,11 +161,9 @@ services:
     init: true
     build: *notification-build
     command: [Companion.Notification.dll]
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
     environment:
       RabbitMq__ConnectionString: *local-rabbitmq
+      RabbitMq__RequiredVirtualHost: ${COMPANION_RABBITMQ_VHOST:-}
       Channels__Email__Enabled: ${COMPANION_NOTIFICATION_EMAIL_ENABLED:-false}
       Contact__Recipient: ${COMPANION_CONTACT_RECIPIENT:-}
       Contact__EncryptionKey: ${COMPANION_CONTACT_ENCRYPTION_KEY:-}
@@ -314,8 +268,6 @@ services:
     networks: [backend]
 
 volumes:
-  postgres-data:
-  rabbitmq-data:
   seq-data:
   mailpit-data:
 

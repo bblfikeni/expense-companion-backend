@@ -11,6 +11,7 @@ artifacts/
 
 ## Secrets / local configuration
 .env
+/.dev-tls/
 secrets/
 secret.json
 **/appsettings.Development.Local.json

@@ -39,33 +39,31 @@ Services never reference each other. Central package management is enabled in
 
 - .NET SDK 10
 - Docker (for local infrastructure and integration tests)
+- Node.js and an existing mkcert CA for [local Compose HTTPS](docs/local-https.md)
 - `dotnet-ef` tool (for EF Core migration commands)
 
 ## Getting started
 
 ```bash
-cp .env.example .env        # then edit the credentials
-docker compose --profile infra up -d # Postgres, RabbitMQ, Seq, Mailpit
-
-# Configure local API secrets in Services/Companion.Api/appsettings.Development.Local.json.
-# This file is ignored by git. Generate independent keys with:
-openssl rand -base64 48
-openssl rand -base64 48
-# Use the first value for Auth:Jwt:SigningKey and the second for Auth:Otps:Pepper.
-# Update ConnectionStrings:CompanionDb to match your PostgreSQL instance.
-# Set RabbitMq:ConnectionString in both ignored API and Notification
-# appsettings.Development.Local.json files to the same RabbitMQ connection string.
-# For real email delivery, set Resend__ApiKey and Resend__From (a verified sender).
-
-dotnet build SarsCompanion.slnx -c Release
-dotnet test
-dotnet run --project Services/Companion.Api      # http://localhost:5101/health
-dotnet run --project Services/Companion.Realtime # http://localhost:5102/health
-DOTNET_ENVIRONMENT=Development dotnet run --project Services/Companion.Notification
+git submodule update --init web
+make dev-certs
+make dev-up
 ```
 
-Local endpoints: Postgres `localhost:5432`, RabbitMQ management
-`http://localhost:15672`, Seq `http://localhost:5341`.
+For host-side .NET debugging, stop the corresponding Compose service first and
+configure the ignored `appsettings.Development.Local.json` with the dev
+PostgreSQL and RabbitMQ endpoints listed below. Generate independent JWT and
+OTP secrets with `openssl rand -base64 48`; use test credentials for email.
+
+```bash
+dotnet build SarsCompanion.slnx -c Release
+dotnet test
+```
+
+Local endpoints: web and API at `https://localhost:8443`, PostgreSQL
+`localhost:5434`, RabbitMQ `localhost:5674`, RabbitMQ management
+`http://localhost:15674`, Seq `http://localhost:5341`, and Realtime
+`http://localhost:5102`.
 
 The API writes one request tracking event when each request in its HTTP pipeline
 finishes. Search Seq for `SourceContext = 'Companion.Api.Middleware.RequestTrackingMiddleware'`
@@ -73,52 +71,49 @@ and filter by `CorrelationId`, `RoutePattern`, `StatusCode`, or `Outcome`. Use t
 response's `X-Correlation-Id` to look up a request. Records use route templates
 and omit raw URLs, query strings, request bodies, and incoming headers.
 
-### Run all services with Docker Compose
+### Isolated containerized development environment
 
-Copy `.env.example` to `.env` and fill in the credentials. Set
-`COMPANION_API_DB` to the local Npgsql connection string using host `postgres`
-and the database credentials from `.env`. Generate independent values for
-`COMPANION_JWT_SIGNING_KEY` and `COMPANION_OTP_PEPPER` with
-`openssl rand -base64 48`. Set `COMPANION_PUBLIC_ORIGIN` to the site's canonical
-HTTPS origin before building the web image.
+The development Compose stack owns isolated PostgreSQL and RabbitMQ containers
+with project-scoped volumes and a private Compose network. Host ports bind only
+to loopback and default to `5434` (PostgreSQL), `5674` (RabbitMQ), and `15674`
+(RabbitMQ management), avoiding the usual service ports used by other projects.
+Its development credentials are local-only; do not reuse them outside this stack.
 
-```bash
-git submodule update --init web
-docker compose --profile app up -d --build
-```
+Use `make dev-build` to build without starting and `make dev-rebuild` for a
+no-cache build. For a single image, use `make dev-build DEV_SERVICES=web`.
+Use `make dev-status` to check readiness, `make dev-logs DEV_SERVICES=api` to
+follow gateway logs, and `make dev-stop` to stop while keeping local data.
 
-The `app` profile starts Postgres, RabbitMQ, Seq, Mailpit, the API, the web
-client, and the extraction, notification, realtime, reporting and scheduler
-services. The API applies local database migrations on startup. Open
-`http://localhost:3200` for the web client and `http://localhost:8080/health`
-for API health. The browser uses `COMPANION_WEB_API_URL`, which defaults to the
-published API URL. Set `COMPANION_WEB_ORIGIN` to override the API's default CORS
-origin. Rebuild the web image after changing its API URL, Google client ID,
-mock-mode flag or canonical origin.
+This starts the database, broker, Seq, API, web client, and all worker/service
+containers. The API applies migrations to the isolated database, and the
+extraction setup creates its least-privilege role before the worker starts. Open
+`https://localhost:8443` for the web client and `https://localhost:8443/health`
+for API health. Caddy serves both on the same origin. Rebuild the web image after
+changing the Google client ID or canonical origin.
 
-Use `docker compose --profile app up -d --build web` to run just the web
-container. Point `COMPANION_WEB_API_URL` to an API the browser can reach.
-For Google sign-in, set `COMPANION_GOOGLE_CLIENT_ID` and register the browser
-origin as an authorized JavaScript origin in Google Cloud.
+For a smaller stack, `docker compose -f docker-compose-dev.yml up -d --build caddy`
+includes Caddy, web, API, and their dependencies. For Google sign-in, set
+`SARS_DEV_GOOGLE_CLIENT_ID` and register the browser origin as an authorized
+JavaScript origin in Google Cloud.
 
-Local extraction processing defaults to disabled. Apply the API migrations,
-provision the extraction role with `infra/sql/extraction-role.sql`, then set
-`COMPANION_EXTRACTION_DB` and `COMPANION_EXTRACTION_ENABLED=true` to enable it.
+Extraction is enabled in the isolated development stack. The database setup
+service applies `infra/sql/extraction-role.sql` after the API migrations.
 To verify the bundled English and Afrikaans Tesseract data, run:
 
 ```bash
-docker compose --profile app run --rm --build --no-deps \
+docker compose -f docker-compose-dev.yml run --rm --build --no-deps \
   --entrypoint tesseract extraction --list-langs
 ```
 
 Local notification email delivery defaults to disabled. To enable Resend
-delivery, set `COMPANION_NOTIFICATION_EMAIL_ENABLED=true`,
-`COMPANION_RESEND_API_KEY` and `COMPANION_RESEND_FROM`.
+delivery, set `SARS_DEV_ENABLE_EMAIL=true`, `SARS_DEV_RESEND_TEST_API_KEY`
+and `SARS_DEV_RESEND_FROM`.
 
 The public `/contact` form queues messages for the notification worker. Set
-`COMPANION_CONTACT_RECIPIENT` to the support inbox and generate a dedicated
-`COMPANION_CONTACT_ENCRYPTION_KEY` with `openssl rand -base64 32`. Put both values
-in `.env` for local Compose or `secrets/deployment.env` for shared deployment.
+`SARS_DEV_CONTACT_RECIPIENT` to the support inbox and generate a dedicated
+`SARS_DEV_CONTACT_ENCRYPTION_KEY` with `openssl rand -base64 32`. Put both values
+in `.env` for development Compose or use the deployment variables in
+`secrets/deployment.env` for shared deployment.
 For local `dotnet run`, set the same `Contact:Recipient` and `Contact:EncryptionKey`
 in the ignored development settings of both the API and notification worker.
 Contact delivery uses the configured email provider or development pickup. The
@@ -395,19 +390,12 @@ metadata with the expense ID and a `nextBefore` cursor. The default page contain
 up to 12 images. Pass `before=<nextBefore>` for the next page. Fetch image bytes
 with the same bearer token from `/api/expenses/{expenseId}/images/{public_id}/content`.
 
-For local verification and reset codes, use a loopback RabbitMQ broker with the
-dedicated `companion-dev-mail` virtual host. On a local Docker Compose broker, create
-the virtual host and grant the local RabbitMQ user access.
-
-```bash
-docker compose --profile infra exec rabbitmq rabbitmqctl add_vhost companion-dev-mail
-docker compose --profile infra exec rabbitmq rabbitmqctl set_permissions -p companion-dev-mail YOUR_RABBITMQ_USER '.*' '.*' '.*'
-```
-
-Set `virtualHost=companion-dev-mail` in `RabbitMq:ConnectionString` for the local API
-and Notification worker, and restart the API. Use the same virtual host for any
-other local workers that share this API's event stream. Run Notification in
-Development with a private pickup directory under the Git-ignored `secrets/` folder.
+The isolated development RabbitMQ creates the `companion-dev-mail` virtual host
+and its local user automatically. Host-run services should connect to
+`localhost:5674` with the dev-only credentials in `docker-compose-dev.yml`.
+Use the same virtual host for local workers that share this API's event stream.
+Run Notification in Development with a private pickup directory under the
+Git-ignored `secrets/` folder.
 
 ```bash
 DOTNET_ENVIRONMENT=Development Channels__Email__PickupDirectory="$PWD/secrets/dev-mail" \

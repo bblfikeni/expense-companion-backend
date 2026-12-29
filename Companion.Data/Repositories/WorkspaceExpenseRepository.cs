@@ -101,8 +101,13 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
         var records = Records(db, profile).Where(expense => expense.Workspace.PublicId == workspaceId && expense.Status == "Recorded");
         if (from is { } first) records = records.Where(expense => expense.ExpenseDate >= first);
         if (through is { } last) records = records.Where(expense => expense.ExpenseDate <= last);
-        var projected = Project(records.OrderByDescending(expense => expense.ExpenseDate).ThenByDescending(expense => expense.Id), db);
-        return await (hasProof is bool required ? projected.Where(expense => expense.HasProof == required) : projected).ToListAsync(ct);
+        if (hasProof is { } required)
+        {
+            var withProof = ExpenseIdsWithProof(db);
+            records = records.Where(expense => withProof.Contains(expense.Id) == required);
+        }
+        return await Project(records.OrderByDescending(expense => expense.ExpenseDate)
+            .ThenByDescending(expense => expense.Id), db).ToListAsync(ct);
     }
 
     public Task<ManualExpenseResult> CreateManualAsync(Guid profile, Guid workspaceId, Guid requestId, ExpenseFields record, CancellationToken ct)
@@ -187,11 +192,17 @@ public sealed class WorkspaceExpenseRepository(CompanionDbContext db, Entitlemen
     private static IQueryable<Expense> Records(CompanionDbContext db, Guid profileId) =>
         db.Expenses.AsNoTracking().Where(expense => Memberships(db, profileId).Any(member => member.WorkspaceId == expense.WorkspaceId));
 
-    private static IQueryable<ExpenseRecord> Project(IQueryable<Expense> expenses, CompanionDbContext db) =>
-        expenses.Select(expense => new ExpenseRecord(expense.PublicId, expense.ExpenseDate!.Value,
+    private static IQueryable<int> ExpenseIdsWithProof(CompanionDbContext db) =>
+        db.ExpenseImages.Select(image => image.ExpenseId).Concat(db.ExpensePdfs.Select(pdf => pdf.ExpenseId));
+
+    private static IQueryable<ExpenseRecord> Project(IQueryable<Expense> expenses, CompanionDbContext db)
+    {
+        var withProof = ExpenseIdsWithProof(db);
+        return expenses.Select(expense => new ExpenseRecord(expense.PublicId, expense.ExpenseDate!.Value,
             expense.SupplierName!, expense.SupplierVatNumber, expense.InvoiceReference, expense.DocumentType!,
             expense.TotalAmountCents!.Value, expense.VatAmountCents!.Value, expense.CategoryCode!, expense.Notes,
-            db.ExpenseImages.Any(image => image.ExpenseId == expense.Id)));
+            withProof.Contains(expense.Id)));
+    }
 
     private static void SaveFields(Expense expense, ExpenseFields request)
     {

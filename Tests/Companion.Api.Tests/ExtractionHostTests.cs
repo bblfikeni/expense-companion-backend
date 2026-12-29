@@ -102,11 +102,18 @@ public sealed class ExtractionHostTests
             Assert.True(!configuration.GetValue("Extraction:Enabled", false), Path.GetRelativePath(root, file));
         }
 
-        var composeFile = Assert.Single(Directory.EnumerateFiles(root, "*compose*.y*ml"));
-        Assert.Equal(Path.Combine(root, "docker-compose.yml"), composeFile);
-        var compose = File.ReadAllText(composeFile);
+        var composeFiles = Directory.EnumerateFiles(root, "*compose*.y*ml")
+            .Select(Path.GetFileName)
+            .OrderBy(file => file, StringComparer.Ordinal)
+            .ToArray();
+        Assert.Equal(new[] { "docker-compose-dev.yml", "docker-compose.yml" }, composeFiles);
+
+        var compose = File.ReadAllText(Path.Combine(root, "docker-compose.yml"));
         Assert.Equal("${COMPANION_EXTRACTION_ENABLED:-false}", ReadExtractionSetting(compose, "extraction"));
         Assert.Equal("true", ReadExtractionSetting(compose, "companion-extraction"));
+
+        var devCompose = File.ReadAllText(Path.Combine(root, "docker-compose-dev.yml"));
+        Assert.Equal("true", ReadExtractionSetting(devCompose, "extraction"));
     }
 
     private static string ReadExtractionSetting(string compose, string service)

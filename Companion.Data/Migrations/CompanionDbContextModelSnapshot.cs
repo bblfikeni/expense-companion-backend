@@ -805,6 +805,52 @@ namespace Companion.Data.Migrations
                     b.ToTable("expense_image_results", (string)null);
                 });
 
+            modelBuilder.Entity("Companion.Data.Models.ExpensePdf", b =>
+                {
+                    b.Property<int>("ExpenseId")
+                        .HasColumnType("integer")
+                        .HasColumnName("expense_id");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("data");
+
+                    b.Property<int>("PageCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("page_count");
+
+                    b.Property<Guid>("PublicId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("public_id");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("size_bytes");
+
+                    b.HasKey("ExpenseId")
+                        .HasName("pk_expense_pdfs");
+
+                    b.HasIndex("PublicId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_expense_pdfs_public_id");
+
+                    b.ToTable("expense_pdfs", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_expense_pdfs_page_count", "page_count BETWEEN 1 AND 10");
+
+                            t.HasCheckConstraint("ck_expense_pdfs_sha256", "sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("ck_expense_pdfs_size", "size_bytes BETWEEN 1 AND 10485760 AND size_bytes = octet_length(data)");
+                        });
+                });
+
             modelBuilder.Entity("Companion.Data.Models.MessageLog", b =>
                 {
                     b.Property<int>("Id")
@@ -1507,6 +1553,18 @@ namespace Companion.Data.Migrations
                         .HasConstraintName("fk_expense_image_results_expense_extractions_extraction_id");
 
                     b.Navigation("Extraction");
+                });
+
+            modelBuilder.Entity("Companion.Data.Models.ExpensePdf", b =>
+                {
+                    b.HasOne("Companion.Data.Models.Expense", "Expense")
+                        .WithOne()
+                        .HasForeignKey("Companion.Data.Models.ExpensePdf", "ExpenseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_expense_pdfs_expenses_expense_id");
+
+                    b.Navigation("Expense");
                 });
 
             modelBuilder.Entity("Companion.Data.Models.OtpCode", b =>

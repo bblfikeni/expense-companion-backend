@@ -5,6 +5,7 @@ web/
 **/obj
 .env
 .env.*
+.dev-tls/
 secrets/
 **/secret.json
 **/appsettings.Development.json

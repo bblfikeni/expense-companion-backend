@@ -141,6 +141,9 @@ public sealed class CompanionPersistenceTests : IAsyncLifetime
             "ck_expense_images_page_no",
             "ck_expense_images_sha256",
             "ck_expense_images_size",
+            "ck_expense_pdfs_page_count",
+            "ck_expense_pdfs_sha256",
+            "ck_expense_pdfs_size",
         }, names);
     }
 

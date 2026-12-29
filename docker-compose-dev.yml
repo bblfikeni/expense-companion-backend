@@ -1,0 +1,273 @@
+name: sars-dev
+
+# Local development only. Credentials and cryptographic defaults in this file
+# are public. No production configuration or secret files are mounted.
+#
+# PostgreSQL and RabbitMQ here are isolated, project-scoped development services.
+x-postgres-image: &postgres-image postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+x-broker-env: &broker-env
+  RabbitMq__ConnectionString: host=rabbitmq;virtualHost=companion-dev-mail;username=companion_dev;password=dev-broker-only
+  RabbitMq__RequiredVirtualHost: companion-dev-mail
+x-contact-env: &contact-env
+  Contact__Recipient: ${SARS_DEV_CONTACT_RECIPIENT:-}
+  Contact__EncryptionKey: ${SARS_DEV_CONTACT_ENCRYPTION_KEY:-}
+
+x-db-bootstrap: &db-bootstrap
+  image: *postgres-image
+  entrypoint: [/bin/sh, /dev-bootstrap/init-database.sh]
+  volumes:
+    - ./infra/dev/init-database.sh:/dev-bootstrap/init-database.sh:ro
+    - ./infra/sql/extraction-role.sql:/dev-bootstrap/extraction-role.sql:ro
+x-db-bootstrap-env: &db-bootstrap-env
+  PGHOST: postgres
+  PGDATABASE: companion
+  PGUSER: companion_admin
+  PGPASSWORD: dev-db-admin-only
+
+x-dotnet-build: &dotnet-build
+  context: .
+  dockerfile: Services/Dockerfile
+x-health: &health
+  interval: 5s
+  timeout: 4s
+  retries: 24
+x-http-health: &http-health
+  <<: *health
+  test:
+    - CMD
+    - bash
+    - -ec
+    - |
+      exec 3<>/dev/tcp/127.0.0.1/8080
+      printf 'GET /health HTTP/1.0\r\n\r\n' >&3
+      head -n1 <&3 | grep -q ' 200 '
+x-worker: &worker
+  init: true
+  tmpfs:
+    - /run/companion-health:rw,nosuid,nodev,noexec,mode=1777,size=1m
+x-worker-env: &worker-env
+  <<: *broker-env
+  DOTNET_ENVIRONMENT: Development
+  Health__WorkerReadyFile: /run/companion-health/subscribed
+
+services:
+  postgres:
+    image: *postgres-image
+    environment:
+      POSTGRES_DB: companion
+      POSTGRES_USER: companion_admin
+      POSTGRES_PASSWORD: dev-db-admin-only
+    ports:
+      - "127.0.0.1:${SARS_DEV_POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+
+  rabbitmq:
+    image: rabbitmq:4.0-management-alpine@sha256:f1991b7d1d191a1f98bcf1574917b7fd43758189383049fef398e79f0592a88c
+    environment:
+      RABBITMQ_DEFAULT_USER: companion_dev
+      RABBITMQ_DEFAULT_PASS: dev-broker-only
+      RABBITMQ_DEFAULT_VHOST: companion-dev-mail
+    ports:
+      - "127.0.0.1:${SARS_DEV_RABBITMQ_PORT:-5674}:5672"
+      - "127.0.0.1:${SARS_DEV_RABBITMQ_UI_PORT:-15674}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *health
+      test: [CMD, rabbitmq-diagnostics, -q, check_running]
+
+  seq:
+    image: datalust/seq:2026.1.17182@sha256:9e9cc9183c6efaa7c187407d16901506ab3bc0aed7522bfc3ad7b529be30d8d8
+    environment:
+      ACCEPT_EULA: "Y"
+      SEQ_FIRSTRUN_NOAUTHENTICATION: "true"
+    ports:
+      - "127.0.0.1:${SARS_DEV_SEQ_PORT:-5341}:80"
+    volumes:
+      - seq-data:/data
+    healthcheck:
+      <<: *health
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1/health]
+
+  gateway-db-setup:
+    <<: *db-bootstrap
+    command: [gateway]
+    environment:
+      <<: *db-bootstrap-env
+      DEV_GATEWAY_PASSWORD: dev-db-gateway-only
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    init: true
+    build:
+      context: .
+      dockerfile: Services/Companion.Api/Dockerfile
+    depends_on:
+      gateway-db-setup:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      seq:
+        condition: service_healthy
+    environment:
+      <<: [*broker-env, *contact-env]
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__CompanionDb: Host=postgres;Database=companion;Username=companion_api;Password=dev-db-gateway-only
+      Database__ApplyMigrationsOnStartup: "true"
+      Seq__ServerUrl: http://seq:80
+      Auth__Jwt__SigningKey: ${SARS_DEV_JWT_SIGNING_KEY:-c2Fycy1kZXYtcHVibGljLXNpZ25pbmcta2V5LW5vdC1mb3ItdXNlLW91dHNpZGUtbG9jYWwtZGV2ZWxvcG1lbnQ=}
+      Auth__Otps__Pepper: ${SARS_DEV_OTP_PEPPER:-c2Fycy1kZXYtcHVibGljLW90cC1wZXBwZXItbm90LWZvci11c2Utb3V0c2lkZS1sb2NhbC1kZXZlbG9wbWVudA==}
+      Auth__Google__ClientId: ${SARS_DEV_GOOGLE_CLIENT_ID:-}
+      ReverseProxy__TrustedProxyAddresses: ${SARS_DEV_PROXY_IP:-172.30.249.2}
+      Cors__AllowedOrigins: "${SARS_DEV_PUBLIC_ORIGIN:-https://localhost:${SARS_DEV_HTTPS_PORT:-8443}},https://localhost:${SARS_DEV_HTTPS_PORT:-8443},https://127.0.0.1:${SARS_DEV_HTTPS_PORT:-8443}"
+      Payfast__Enabled: ${SARS_DEV_ENABLE_PAYFAST:-false}
+      Payfast__Sandbox: "true"
+      Payfast__MerchantId: ${SARS_DEV_PAYFAST_MERCHANT_ID:-}
+      Payfast__MerchantKey: ${SARS_DEV_PAYFAST_MERCHANT_KEY:-}
+      Payfast__Passphrase: ${SARS_DEV_PAYFAST_PASSPHRASE:-}
+      Payfast__TokenEncryptionKey: ${SARS_DEV_PAYFAST_TOKEN_ENCRYPTION_KEY:-}
+      Payfast__ReturnUrl: ${SARS_DEV_PAYFAST_RETURN_URL:-}
+      Payfast__CancelUrl: ${SARS_DEV_PAYFAST_CANCEL_URL:-}
+      Payfast__NotifyUrl: ${SARS_DEV_PAYFAST_NOTIFY_URL:-}
+      Payfast__MonthlyAmountCents: ${SARS_DEV_PAYFAST_MONTHLY_AMOUNT_CENTS:-0}
+      Payfast__AnnualAmountCents: ${SARS_DEV_PAYFAST_ANNUAL_AMOUNT_CENTS:-0}
+      Payfast__NotificationNetworks__0: ${SARS_DEV_PAYFAST_NOTIFY_CIDR:-}
+    networks: [default, edge]
+    healthcheck: *http-health
+
+  extraction-db-setup:
+    <<: *db-bootstrap
+    command: [extraction]
+    environment:
+      <<: *db-bootstrap-env
+      DEV_EXTRACTION_PASSWORD: dev-db-extraction-only
+    depends_on:
+      api:
+        condition: service_healthy
+
+  extraction:
+    <<: *worker
+    build:
+      context: .
+      dockerfile: Services/Companion.Extraction/Dockerfile
+    depends_on:
+      extraction-db-setup:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: *worker-env
+      Extraction__Enabled: "true"
+      Extraction__PaddleShadow__Enabled: "false"
+      ConnectionStrings__ExtractionDb: Host=postgres;Database=companion;Username=extraction_svc;Password=dev-db-extraction-only
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'test "$${Extraction__Enabled}" = false || test -f "$${Health__WorkerReadyFile}"']
+
+  notification:
+    <<: *worker
+    build:
+      <<: *dotnet-build
+      args:
+        SERVICE: Companion.Notification
+    command: [Companion.Notification.dll]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: [*worker-env, *contact-env]
+      Channels__Email__Enabled: ${SARS_DEV_ENABLE_EMAIL:-false}
+      Resend__ApiKey: ${SARS_DEV_RESEND_TEST_API_KEY:-}
+      Resend__From: ${SARS_DEV_RESEND_FROM:-}
+      Discord__Mode: Disabled
+    healthcheck:
+      <<: *health
+      test:
+        - CMD-SHELL
+        - 'test "$${Channels__Email__Enabled}" = false || test -f "$${Health__WorkerReadyFile}"'
+
+  web:
+    init: true
+    build:
+      context: ./web
+      args:
+        VITE_COMPANION_API_URL: same-origin
+        VITE_GOOGLE_CLIENT_ID: ${SARS_DEV_GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_MOCK_MODE: "false"
+        VITE_PUBLIC_ORIGIN: ${SARS_DEV_PUBLIC_ORIGIN:-https://localhost:${SARS_DEV_HTTPS_PORT:-8443}}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge]
+    healthcheck:
+      <<: *health
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/').then(response => { if (!response.ok) process.exit(1) }).catch(() => process.exit(1))"]
+
+  caddy:
+    image: caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    environment:
+      DEV_HTTPS_PORT: ${SARS_DEV_HTTPS_PORT:-8443}
+    ports:
+      - "${SARS_DEV_BIND_ADDRESS:-127.0.0.1}:${SARS_DEV_HTTP_PORT:-8081}:80"
+      - "${SARS_DEV_BIND_ADDRESS:-127.0.0.1}:${SARS_DEV_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./infra/dev/Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ./.dev-tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs: [/config, /data]
+    networks:
+      edge:
+        ipv4_address: ${SARS_DEV_PROXY_IP:-172.30.249.2}
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:2019/config/]
+
+  realtime:
+    build:
+      <<: *dotnet-build
+      args:
+        SERVICE: Companion.Realtime
+    command: [Companion.Realtime.dll]
+    ports:
+      - "127.0.0.1:${SARS_DEV_REALTIME_PORT:-5102}:8080"
+    healthcheck: *http-health
+
+  reporting:
+    build:
+      <<: *dotnet-build
+      args:
+        SERVICE: Companion.Reporting
+    command: [Companion.Reporting.dll]
+
+  scheduler:
+    build:
+      <<: *dotnet-build
+      args:
+        SERVICE: Companion.Scheduler
+    command: [Companion.Scheduler.dll]
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  seq-data:
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${SARS_DEV_PROXY_SUBNET:-172.30.249.0/29}

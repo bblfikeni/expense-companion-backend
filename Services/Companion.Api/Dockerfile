@@ -10,6 +10,9 @@ COPY Services/Companion.Api/ Services/Companion.Api/
 RUN dotnet publish Services/Companion.Api/Companion.Api.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app .
 USER $APP_UID

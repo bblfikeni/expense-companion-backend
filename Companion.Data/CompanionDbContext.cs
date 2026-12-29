@@ -319,6 +319,22 @@ public class CompanionDbContext
             entity.HasOne(e => e.Image).WithOne(e => e.Blob).HasForeignKey<ExpenseImageBlob>(e => e.ExpenseImageId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<ExpensePdf>(entity =>
+        {
+            entity.ToTable("expense_pdfs", table =>
+            {
+                table.HasCheckConstraint("ck_expense_pdfs_page_count", $"page_count BETWEEN 1 AND {ExpensePdf.MaximumPages}");
+                table.HasCheckConstraint("ck_expense_pdfs_size", $"size_bytes BETWEEN 1 AND {ExpensePdf.MaximumBytes} AND size_bytes = octet_length(data)");
+                table.HasCheckConstraint("ck_expense_pdfs_sha256", "sha256 ~ '^[0-9a-f]{64}$'");
+            });
+            entity.HasKey(e => e.ExpenseId);
+            entity.Property(e => e.ExpenseId).ValueGeneratedNever();
+            entity.Property(e => e.Sha256).HasMaxLength(64);
+            entity.Property(e => e.Content).HasColumnName("data");
+            entity.HasIndex(e => e.PublicId).IsUnique();
+            entity.HasOne(e => e.Expense).WithOne().HasForeignKey<ExpensePdf>(e => e.ExpenseId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         SeedPlatformAdmin(builder);
 
         builder.Entity<BillingCheckout>(entity =>
@@ -390,6 +406,7 @@ public class CompanionDbContext
     public DbSet<Expense> Expenses => Set<Expense>();
     public DbSet<ExpenseImage> ExpenseImages => Set<ExpenseImage>();
     public DbSet<ExpenseImageBlob> ExpenseImageBlobs => Set<ExpenseImageBlob>();
+    public DbSet<ExpensePdf> ExpensePdfs => Set<ExpensePdf>();
 
     public DbSet<MessageLog> MessageLogs => Set<MessageLog>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();

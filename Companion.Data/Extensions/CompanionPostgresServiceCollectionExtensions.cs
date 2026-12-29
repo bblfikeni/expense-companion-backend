@@ -76,6 +76,7 @@ public static class CompanionPostgresServiceCollectionExtensions
         services.AddScoped<ExpenseCaptureRepository>();
         services.AddScoped<ExpenseExtractionReadRepository>();
         services.AddScoped<WorkspaceExpenseRepository>();
+        services.AddScoped<ExpensePdfRepository>();
         services.AddScoped<PayfastRepository>();
         services.AddScoped<EntitlementRepository>();
         services.AddScoped<OcrBenchmarkRepository>();
