@@ -271,3 +271,5 @@ networks:
     ipam:
       config:
         - subnet: ${SARS_DEV_PROXY_SUBNET:-172.30.249.0/29}
+          # Keep dynamic API and web addresses away from Caddy's static address.
+          ip_range: ${SARS_DEV_PROXY_DYNAMIC_RANGE:-172.30.249.4/30}

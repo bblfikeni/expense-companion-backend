@@ -40,7 +40,9 @@ On Android and iOS, install only the public CA certificate as described below.
 
 When the IP changes, update the bind address and canonical origin, rerun the
 certificate command, and rebuild and restart as above. On a second Compose
-project, use a separate proxy subnet and address if the defaults are in use.
+project, set a separate proxy subnet, static address, and dynamic range
+using the settings in `.env.example`. Keep the static address outside the
+dynamic range.
 For removal, use `docker compose -f docker-compose-dev.yml down` to stop the
 stack and retain its named volumes. Remove the local leaf files when you no
 longer need them. Remove CA trust from the host and phone only if you no longer
